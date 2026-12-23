@@ -1,20 +1,34 @@
-//db.ts
-import { drizzle } from 'drizzle-orm/postgres-js';
+// Postgres (Supabase) is OPTIONAL infrastructure: it only backs
+// profiles / leaderboard / game-tracking. Gameplay state lives in the
+// in-memory lobby store and must never hard-depend on this database.
+//
+// Previously this module threw at import time when DATABASE_URL was
+// unset, which 500'd every route that transitively imported it —
+// including create-game/join/play via lib/gameTracking. Now:
+//  - import never throws;
+//  - `dbEnabled` lets DB-purpose routes return a clean 503;
+//  - touching `db` while disabled throws a catchable error, which the
+//    gameplay routes' best-effort tracking try/catch already absorbs.
+import { drizzle, PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
 
-// Get database URL from environment variables
 const databaseUrl = process.env.DATABASE_URL;
 
-if (!databaseUrl) {
-  throw new Error('DATABASE_URL environment variable is not set');
+export const dbEnabled = !!databaseUrl;
+
+function disabledDb(): PostgresJsDatabase<typeof schema> {
+  return new Proxy({} as PostgresJsDatabase<typeof schema>, {
+    get() {
+      throw new Error(
+        'DATABASE_URL is not set — profiles/leaderboard/tracking are disabled'
+      );
+    },
+  });
 }
 
-// Create PostgreSQL connection
-const client = postgres(databaseUrl);
+export const db: PostgresJsDatabase<typeof schema> = databaseUrl
+  ? drizzle(postgres(databaseUrl), { schema })
+  : disabledDb();
 
-// Create Drizzle database instance
-export const db = drizzle(client, { schema });
-
-// Export the schema for use in other files
-export { schema }; 
+export { schema };

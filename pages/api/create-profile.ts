@@ -1,4 +1,5 @@
 import { NextApiRequest, NextApiResponse } from 'next';
+import { dbEnabled } from '../../lib/db';
 import { getAuth } from '@clerk/nextjs/server';
 import { createUserProfile, getUserProfile } from '../../lib/database';
 
@@ -8,6 +9,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
+    if (!dbEnabled) {
+      return res.status(503).json({ status: 'error', error: 'Profile database not configured' });
+    }
     // Get the authenticated user from Clerk
     const { userId } = getAuth(req);
     

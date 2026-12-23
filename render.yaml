@@ -9,9 +9,27 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 10000
+      # Required: Clerk auth (app hard-blocks without the publishable key)
+      - key: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false
+      # Optional: Postgres (Supabase) for profiles/leaderboard/tracking.
+      # Gameplay runs without it; those features return 503.
+      - key: DATABASE_URL
+        sync: false
+      # Optional: enables admin DELETE /api/purge-lobbies when set
+      - key: PURGE_SECRET
+        sync: false
+      # Optional: Discord webhooks
+      - key: DISCORD_BUG_WEBHOOK_URL
+        sync: false
+      - key: DISCORD_PUSH_WEBHOOK_URL
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
     autoDeploy: true
+    # Lobby state is in-memory in this process: exactly 1 instance.
     scaling:
       minInstances: 1
-      maxInstances: 1 
+      maxInstances: 1

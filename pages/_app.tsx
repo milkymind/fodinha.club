@@ -31,14 +31,13 @@ export default function App({ Component, pageProps }: AppProps) {
           path: '/api/socket',
           addTrailingSlash: false,
           reconnection: true,
-          reconnectionAttempts: 3, // Reduced attempts to prevent spam
-          reconnectionDelay: 2000, // Start with 2 second delay
+          reconnectionAttempts: Infinity, // keep retrying; rejoin restores state
+          reconnectionDelay: 1000,
           reconnectionDelayMax: 10000, // Max 10 seconds between attempts
           timeout: 20000, // 20 second timeout - reduced for faster failure detection
-          transports: ['polling', 'websocket'], // Match server: polling first to avoid upgrade issues
+          transports: ['websocket', 'polling'], // websocket first, polling fallback
           forceNew: false, // Don't force new connections - reuse existing ones
           autoConnect: true, // Auto connect on instantiation
-          upgrade: false, // Disable transport upgrades to prevent binding errors
           // Add randomization to prevent thundering herd
           randomizationFactor: 0.3,
           // Remove connection state recovery to match server config
@@ -63,20 +62,20 @@ export default function App({ Component, pageProps }: AppProps) {
           setSocketConnected(false);
         });
         
-        socketConnection.on('reconnect', (attemptNumber) => {
+        socketConnection.io.on('reconnect', (attemptNumber) => {
           console.log(`Socket reconnected after ${attemptNumber} attempts`);
           setSocketConnected(true);
         });
         
-        socketConnection.on('reconnect_attempt', (attemptNumber) => {
+        socketConnection.io.on('reconnect_attempt', (attemptNumber) => {
           console.log(`Socket reconnect attempt #${attemptNumber}`);
         });
         
-        socketConnection.on('reconnect_error', (error) => {
+        socketConnection.io.on('reconnect_error', (error) => {
           console.error('Socket reconnection error:', error);
         });
         
-        socketConnection.on('reconnect_failed', () => {
+        socketConnection.io.on('reconnect_failed', () => {
           console.error('Socket reconnection failed after all attempts');
           setSocketConnected(false);
         });

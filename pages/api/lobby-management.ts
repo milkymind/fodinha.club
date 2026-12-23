@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getAuth } from '@clerk/nextjs/server';
-import { getLobby, setLobby } from './persistent-store';
+import { lobbyStore } from '../../lib/lobby-store';
 import { getActiveGamesForUser, canUserReconnect } from '../../lib/gameTracking';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -30,7 +30,8 @@ async function handleGetLobbyStatus(req: NextApiRequest, res: NextApiResponse, c
   const { gameId } = req.query;
 
   // Get current lobby info
-  const lobby = gameId ? await getLobby(gameId as string) : null;
+  const snap = gameId ? lobbyStore.getSnapshot(gameId as string) : undefined;
+  const lobby = snap?.lobby ?? null;
   
   // For authenticated users, check for active games they can rejoin
   let activeGames: any[] = [];
@@ -42,11 +43,12 @@ async function handleGetLobbyStatus(req: NextApiRequest, res: NextApiResponse, c
     status: 'success',
     lobby: lobby ? {
       gameId: lobby.gameId,
-      players: lobby.players,
+      players: lobby.players.map((p: any) => ({ id: p.id, name: p.name })),
       maxPlayers: lobby.maxPlayers,
       lives: lobby.lives,
       gameStarted: lobby.gameStarted,
-      playerCount: lobby.players.length
+      playerCount: lobby.players.length,
+      version: snap?.version,
     } : null,
     user: {
       isAuthenticated: !!clerkUserId,
@@ -123,7 +125,8 @@ async function handleLobbyHealth(res: NextApiResponse, gameId: string) {
     });
   }
 
-  const lobby = await getLobby(gameId);
+  const snap = lobbyStore.getSnapshot(gameId);
+  const lobby = snap?.lobby;
   if (!lobby) {
     return res.status(404).json({
       status: 'error',
@@ -141,7 +144,8 @@ async function handleLobbyHealth(res: NextApiResponse, gameId: string) {
     canStart: !lobby.gameStarted && lobby.players.length >= 2,
     status: lobby.gameStarted ? 'active' : 
             lobby.players.length >= 2 ? 'ready' : 'waiting',
-    lastUpdated: Date.now()
+    version: snap?.version,
+    lastActivityAt: snap?.lastActivityAt,
   };
 
   return res.status(200).json({

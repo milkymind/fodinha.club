@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getLeaderboard, getWinPercentageLeaderboard, calculatePlayerMetrics } from '../../lib/metricsCalculation';
-import { db } from '../../lib/db';
+import { db, dbEnabled } from '../../lib/db';
 import { playerStats, profiles } from '../../lib/schema';
 import { eq, and, sql, desc } from 'drizzle-orm';
 
@@ -10,6 +10,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
+    if (!dbEnabled) {
+      return res.status(503).json({ status: 'error', error: 'Leaderboard database not configured' });
+    }
     const { 
       metric = 'winPercentage', 
       limit = '10',

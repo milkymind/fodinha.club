@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { dbEnabled } from '../../lib/db';
 import { getLeaderboard, getWinPercentageLeaderboard } from '../../lib/metricsCalculation';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -7,6 +8,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
+    if (!dbEnabled) {
+      return res.status(503).json({ status: 'error', error: 'Leaderboard database not configured' });
+    }
     const { metric, limit } = req.query;
 
     // Validate metric parameter
