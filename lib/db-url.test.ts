@@ -11,11 +11,20 @@ test('Neon pooled endpoint (-pooler host) is detected', () => {
   );
 });
 
-test('Neon direct endpoint is not pooled', () => {
+test('Neon direct endpoint also disables prepare (proxy-fronted, paste-proof)', () => {
   assert.equal(
     isPooledDatabaseUrl(
       'postgresql://user:pass@ep-cool-name-123456.us-east-2.aws.neon.tech/neondb?sslmode=require'
     ),
+    true
+  );
+  // Suffix match only: lookalike hosts are not Neon.
+  assert.equal(
+    isPooledDatabaseUrl('postgres://user:pass@neon.tech.example.com:5432/app'),
+    false
+  );
+  assert.equal(
+    isPooledDatabaseUrl('postgres://user:pass@fake-neon.tech:5432/app'),
     false
   );
 });

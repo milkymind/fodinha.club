@@ -77,11 +77,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     });
 
   } catch (error) {
-    console.error('Error in leaderboard API:', error);
+    // Log the cause (pg error code etc.) server-side only; the raw
+    // Drizzle message embeds the SQL text, so never return it.
+    const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
+    console.error('Error in leaderboard API:', {
+      name: error instanceof Error ? error.name : 'UnknownError',
+      code: (error as { code?: unknown })?.code,
+      causeCode: (cause as { code?: unknown })?.code,
+      causeMessage: cause instanceof Error ? cause.message : undefined,
+    });
     return res.status(500).json({
       status: 'error',
-      error: 'Failed to get leaderboard data',
-      details: error instanceof Error ? error.message : 'Unknown error'
+      error: 'Failed to get leaderboard data'
     });
   }
 } 
