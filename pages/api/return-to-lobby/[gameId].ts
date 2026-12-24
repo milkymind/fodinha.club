@@ -46,9 +46,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     const io = (res.socket as any)?.server?.io;
     if (io) {
-      io.to(gameId).emit('lobby-returned', {
-        gameId, version: outcome.version, message: 'Game has returned to lobby',
-      });
+      // Per-socket projected lobby in the lobby-returned payload itself,
+      // so every seated player (host + guests, incl. on the game-over
+      // screen) can transition straight to the lobby screen from this
+      // one push without a follow-up fetch.
+      emitProjectedLobby(io, gameId, outcome.snapshot.lobby, outcome.version,
+        'lobby-returned', { message: 'Game has returned to lobby' });
       emitProjectedLobby(io, gameId, outcome.snapshot.lobby, outcome.version);
     }
     return res.status(200).json({

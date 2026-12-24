@@ -17,8 +17,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     const { player_name, lives, start_from } = bodyValidation.data as CreateGameRequest;
 
-    const { userId: clerkUserId } = getAuth(req);
-    const hostUserId = clerkUserId || `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`;
     const startFromSetting: 'one' | 'max' = start_from === 'max' ? 'max' : 'one';
 
     // Atomic code allocation: store.create returns null on collision, so a
@@ -47,6 +45,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // (and, in play/bet routes, opponents' screens) by seconds.
     void (async () => {
       try {
+        // Clerk identity is only needed for tracking; resolving it here
+        // keeps any first-call JWKS latency off the create response.
+        const { userId: clerkUserId } = getAuth(req);
+        const hostUserId = clerkUserId || `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`;
         await createGameRecord({ gameId, hostUserId, maxPlayers: 10, initialLives: lives, startFrom: startFromSetting });
         await addPlayerToGame(gameId, hostUserId, 1, player_name);
       } catch (error) {

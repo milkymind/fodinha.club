@@ -53,6 +53,10 @@ export default function Home() {
     return true;
   };
   const [showUsernameSetup, setShowUsernameSetup] = useState<boolean>(false);
+  // Pending create/join: first create after Render free-tier sleep can
+  // take ~10s (cold start); show progress + block double-clicks.
+  const [creating, setCreating] = useState<boolean>(false);
+  const [joining, setJoining] = useState<boolean>(false);
 
   // Set default player name from user when loaded or from guest name
   useEffect(() => {
@@ -101,6 +105,8 @@ export default function Home() {
   };
 
   const createGame = async () => {
+    if (creating) return;
+    setCreating(true);
     try {
       setError('');
       const response = await fetch('/api/create-game', {
@@ -129,10 +135,14 @@ export default function Home() {
     } catch (error) {
       console.error('Error creating game:', error);
       setError(t('failed_to_connect'));
+    } finally {
+      setCreating(false);
     }
   };
 
   const joinGame = async (id: string) => {
+    if (joining) return;
+    setJoining(true);
     try {
       setError('');
       const response = await fetch(`/api/join-game/${id}`, {
@@ -157,6 +167,8 @@ export default function Home() {
     } catch (error) {
       console.error('Error joining game:', error);
       setError(t('failed_to_connect'));
+    } finally {
+      setJoining(false);
     }
   };
 
@@ -245,23 +257,36 @@ export default function Home() {
     }
   };
 
-  // Socket push (lobby-updated) is primary; this is a slow fallback poll
-  // in case a push was missed while disconnected.
+  // Socket push (lobby-updated) is primary; fallback poll every 2s with
+  // ETag (unchanged = cheap 304) so a missed push — join, leave, game
+  // start — self-heals in ~2s instead of sitting stale for 15s
+  // (playtest round 2: host saw guest join ~8s late).
+  const lobbyEtagRef = useRef<string | null>(null);
   useEffect(() => {
     if (gameId && playerId && !gameStarted) {
       const poll = async () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         try {
-          const response = await fetch(`/api/lobby-info/${gameId}`, { headers: seatHeaders(gameId) });
+          const response = await fetch(`/api/lobby-info/${gameId}?light=1`, {
+            headers: {
+              ...seatHeaders(gameId),
+              ...(lobbyEtagRef.current ? { 'If-None-Match': lobbyEtagRef.current } : {}),
+            },
+          });
+          if (response.status === 304) return;
           const data = await response.json();
-          if (data.status === 'success' && applyLobby(data.lobby, data.version)) {
-            if (data.lobby.gameStarted) setGameStarted(true);
+          if (data.status === 'success') {
+            lobbyEtagRef.current = response.headers.get('ETag');
+            if (applyLobby(data.lobby, data.version) && data.lobby.gameStarted) {
+              setGameStarted(true);
+            }
           }
         } catch (e) {
           // ignore
         }
       };
       poll();
-      pollingRef.current = setInterval(poll, 15000);
+      pollingRef.current = setInterval(poll, 2000);
       return () => {
         if (pollingRef.current) clearInterval(pollingRef.current);
       };
@@ -343,48 +368,73 @@ export default function Home() {
         socket.off('player-left', handlePresence);
         socket.off('game-started', handleGameStarted);
         socket.off('game-state-update', handleGameStateUpdate);
-        socket.emit('leave-game', { gameId, playerId });
+        // Deliberately NO socket 'leave-game' here: this cleanup runs on
+        // the lobby->game transition, and the leave could be processed
+        // after the Game component's re-join, kicking the socket out of
+        // the room for the whole game (in-game pushes missed, updates
+        // rode the fallback poll, lobby-returned never arrived).
+        // Explicit leaving is handleLeaveGame's job.
       };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId, playerId, gameStarted, socket, playerName]);
 
-  // Additional polling for players in game to detect lobby return
+  // lobby-returned push handled at page level in BOTH phases (the Game
+  // component also listens, but this guarantees the transition even if
+  // that listener is gone). Payload carries the projected lobby.
+  useEffect(() => {
+    if (!gameId || !playerId || !socket) return;
+    const onLobbyReturned = (data: any) => {
+      if (data?.gameId && data.gameId !== gameId) return;
+      if (data?.lobby) applyLobby(data.lobby, data.version);
+      setGameStarted(false);
+    };
+    socket.on('lobby-returned', onLobbyReturned);
+    return () => {
+      socket.off('lobby-returned', onLobbyReturned);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameId, playerId, socket]);
+
+  // Fallback for a missed lobby-returned push: poll lobby-info every 2s
+  // (ETag 304 when unchanged). A single detection suffices — the version
+  // guard makes it unambiguous: return-to-lobby commits a version newer
+  // than anything seen while the game was running, and gameStarted only
+  // flips false via that transition. (Was 20s x 2 detections = up to 40s
+  // stranded on the game-over screen, playtest round 2.)
   useEffect(() => {
     if (gameId && playerId && gameStarted) {
-      let consecutiveLobbyDetections = 0; // Track consecutive detections to avoid false positives
-      
       const pollForLobbyReturn = async () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         try {
-          const response = await fetch(`/api/lobby-info/${gameId}`, { headers: seatHeaders(gameId) });
+          const response = await fetch(`/api/lobby-info/${gameId}?light=1`, {
+            headers: {
+              ...seatHeaders(gameId),
+              ...(lobbyEtagRef.current ? { 'If-None-Match': lobbyEtagRef.current } : {}),
+            },
+          });
+          if (response.status === 304) return;
           const data = await response.json();
-          
-          if (data.status === 'success' && !data.lobby.gameStarted) {
-            consecutiveLobbyDetections++;
-            console.log(`Detected potential lobby return (${consecutiveLobbyDetections}/2) - gameStarted: false`);
-            
-            // Only return to lobby after 2 consecutive detections to avoid race conditions
-            // This prevents false positives during game initialization
-            if (consecutiveLobbyDetections >= 2) {
-              console.log('Confirmed lobby return via polling - returning to lobby');
-              setGameStarted(false);
+          if (data.status === 'success') {
+            lobbyEtagRef.current = response.headers.get('ETag');
+            if (!data.lobby.gameStarted &&
+                typeof data.version === 'number' &&
+                data.version > lastLobbyVersionRef.current.version) {
               applyLobby(data.lobby, data.version);
+              setGameStarted(false);
+            } else if (typeof data.version === 'number' &&
+                       data.version > lastLobbyVersionRef.current.version) {
+              lastLobbyVersionRef.current = { gameId, version: data.version };
             }
-          } else {
-            // Reset counter if game is still active
-            consecutiveLobbyDetections = 0;
           }
         } catch (e) {
-          // Reset counter on error
-          consecutiveLobbyDetections = 0;
+          // ignore; next tick retries
         }
       };
-      
-      // Fallback only: lobby-returned socket push is primary; poll
-      // every 20s in case it was missed while disconnected.
-      const pollInterval = setInterval(pollForLobbyReturn, 20000);
+      const pollInterval = setInterval(pollForLobbyReturn, 2000);
       return () => clearInterval(pollInterval);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId, playerId, gameStarted]);
 
   // Start game handler (host only). Idempotency key is reused while the
@@ -556,9 +606,9 @@ export default function Home() {
           <button
             onClick={createGame}
             className={styles.button}
-            disabled={!playerName}
+            disabled={!playerName || creating}
           >
-                            {t('create_new_lobby')}
+                            {creating ? `${t('create_new_lobby')}…` : t('create_new_lobby')}
           </button>
         </div>
         
@@ -575,9 +625,9 @@ export default function Home() {
             <button
               onClick={() => joinGame(joinGameId)}
               className={styles.button}
-              disabled={!joinGameId || !playerName}
+              disabled={!joinGameId || !playerName || joining}
             >
-                              {t('join_lobby')}
+                              {joining ? `${t('join_lobby')}…` : t('join_lobby')}
             </button>
           </div>
         </div>

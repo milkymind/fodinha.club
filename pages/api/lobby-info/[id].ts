@@ -15,7 +15,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const seat = authenticateSeat(snapshot.lobby, seatTokenFromRequest(req));
     if (seat) lobbyStore.touch(id as string);
 
-    const etag = `"v${snapshot.version}-${seat ? seat.id : 'spec'}"`;
+    // ?light=1: lobby metadata only (no projected gameState) for the
+    // 2s phase-transition fallback polls.
+    const light = req.query.light === '1';
+    const etag = `"v${snapshot.version}-${seat ? seat.id : 'spec'}${light ? '-light' : ''}"`;
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'private, no-cache');
     // Next may weaken our ETag to W/"..." on the wire; normalize before comparing.
@@ -25,10 +28,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     // Raw write: res.json() would overwrite our ETag with Next's
     // body-hash ETag, breaking version-based If-None-Match.
+    const lobby = projectLobby(snapshot.lobby, seat?.id ?? null);
+    if (light) lobby.gameState = null;
     const body = JSON.stringify({
       status: 'success',
       version: snapshot.version,
-      lobby: projectLobby(snapshot.lobby, seat?.id ?? null),
+      lobby,
     });
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',

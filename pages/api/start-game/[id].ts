@@ -64,17 +64,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     if (!outcome.duplicate) {
       const meta = outcome.result!;
-      try {
-        await markGameAsStarted(id, {
-          handNumber: 1,
-          cardsPerPlayer: meta.cardsPerPlayer,
-          dealerPlayerId: meta.dealer,
-          middleCard: meta.cartaMeio,
-          manilha: meta.manilha,
-        });
-      } catch (error) {
-        console.error('Failed to mark game as started in tracking:', error);
-      }
+      // Emit BEFORE tracking: awaiting Supabase here kept guests on the
+      // lobby screen for seconds after the host entered the game
+      // (playtest round 2 — same bug class as play-card/bet).
       const io = (res.socket as any)?.server?.io;
       emitProjectedLobby(io, id, outcome.snapshot.lobby, outcome.version);
       emitProjectedState(io, id, outcome.snapshot.lobby.gameState, outcome.version, {
@@ -82,6 +74,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
       emitProjectedState(io, id, outcome.snapshot.lobby.gameState, outcome.version,
         { gameId: id }, 'game-started');
+      void markGameAsStarted(id, {
+        handNumber: 1,
+        cardsPerPlayer: meta.cardsPerPlayer,
+        dealerPlayerId: meta.dealer,
+        middleCard: meta.cartaMeio,
+        manilha: meta.manilha,
+      }).catch((error) => {
+        console.error('Failed to mark game as started in tracking:', error);
+      });
     }
 
     return res.status(200).json({

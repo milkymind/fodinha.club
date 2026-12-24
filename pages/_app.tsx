@@ -35,7 +35,13 @@ export default function App({ Component, pageProps }: AppProps) {
           reconnectionDelay: 1000,
           reconnectionDelayMax: 10000, // Max 10 seconds between attempts
           timeout: 20000, // 20 second timeout - reduced for faster failure detection
-          transports: ['websocket', 'polling'], // websocket first, polling fallback
+          // Polling first, then upgrade: direct websocket-first connect
+          // fails against Next's upgrade handling (500 on the upgrade
+          // request, verified locally), so ws-first clients ate a
+          // connect_error + reconnect delay before falling back to
+          // polling — seconds of lobby-phase lag. Polling handshake
+          // connects in ~15ms and pushes ride the pending long-poll.
+          transports: ['polling', 'websocket'],
           forceNew: false, // Don't force new connections - reuse existing ones
           autoConnect: true, // Auto connect on instantiation
           // Add randomization to prevent thundering herd
