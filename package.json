@@ -4,48 +4,38 @@
   "description": "Play Fodinha, and join the club!",
   "private": true,
   "scripts": {
-    "dev": "node scripts/ensure-db.js && next dev -p 3000",
-    "purge-lobbies": "node scripts/purge-lobbies.js",
-    "purge-lobbies:dry": "node scripts/purge-lobbies.js --dry-run",
-    "purge-lobbies:1day": "node scripts/purge-lobbies.js --max-age=1",
-    "purge-lobbies:3days": "node scripts/purge-lobbies.js --max-age=3",
-    "purge-lobbies:test": "node scripts/purge-lobbies.js --dry-run --max-age=0.125",
+    "dev": "next dev -p 3000",
     "setup-discord": "node scripts/setup-discord-webhook.js",
     "build": "next build",
-    "start": "node scripts/ensure-db.js && node scripts/purge-lobbies.js --max-age=1 && next start",
-    "start:no-purge": "node scripts/ensure-db.js && next start",
-
+    "start": "next start",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "test": "node --test lib/game/engine.test.ts lib/lobby-store.test.ts lib/presence.test.ts lib/db-url.test.ts"
   },
   "dependencies": {
-    "@clerk/nextjs": "^6.22.0",
-    "@supabase/supabase-js": "^2.50.0",
-    "@types/pg": "^8.15.4",
+    "@clerk/nextjs": "^7.15.3",
     "dotenv": "^16.5.0",
     "drizzle-orm": "^0.44.2",
-    "lowdb": "^7.0.1",
-    "next": "^14.1.0",
-    "pg": "^8.16.0",
+    "next": "^16.5.3",
     "postgres": "^3.4.7",
     "raw-body": "^3.0.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "zod": "^3.25.67"
   },
   "devDependencies": {
-
-    "@types/node": "^20.0.0",
+    "@types/node": "^24.19.5",
     "@types/raw-body": "^2.1.4",
-    "@types/react": "^18.2.0",
-    "@types/react-dom": "^18.2.0",
-    "@vitejs/plugin-react": "^4.0.3",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "drizzle-kit": "^0.31.1",
-
     "typescript": "^5.0.0"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

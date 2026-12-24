@@ -1,219 +1,171 @@
 import { Server, Socket } from 'socket.io';
 import { NextApiRequest, NextApiResponse } from 'next';
-import { getLobby, setLobby } from './persistent-store';
+import { lobbyStore } from '../../lib/lobby-store';
+import {
+  authenticateSeat, projectGameState, projectLobby, scheduleRoundAdvance,
+} from '../../lib/game-server';
+import {
+  registerPresence, unregisterPresence, onlinePlayerIds,
+} from '../../lib/presence';
 
-// Simple in-memory tracking for active connections
-const activeConnections: Map<string, Set<string>> = new Map(); // gameId -> Set of socketIds
-const socketToPlayer: Map<string, { gameId: string, playerId: number, userId?: string }> = new Map();
-
-// Simple rate limiting - only for abuse prevention
-const rateLimits: Map<string, number> = new Map();
-const RATE_LIMIT_WINDOW = 1000; // 1 second
-
-function checkRateLimit(socketId: string, action: string): boolean {
-  const key = `${socketId}-${action}`;
-  const now = Date.now();
-  const lastAction = rateLimits.get(key) || 0;
-  
-  if (now - lastAction < RATE_LIMIT_WINDOW) {
-    return false;
-  }
-  
-  rateLimits.set(key, now);
-  return true;
-}
-
-// Clean up old rate limits every minute
-setInterval(() => {
-  const now = Date.now();
-  rateLimits.forEach((timestamp, key) => {
-    if (now - timestamp > 60000) {
-      rateLimits.delete(key);
-    }
-  });
-}, 60000);
-
+// Socket.IO is push-only (Phase 2 transport lane): REST is authoritative
+// for every mutation (create/join/start/start-round/bet/play/leave/
+// return-to-lobby) and broadcasts the committed, versioned, per-player
+// projected state. The socket layer only handles authenticated room
+// join/leave and presence. There are deliberately NO socket handlers for
+// bets/plays/game-start — a forged emit changes and broadcasts nothing.
 const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
-  // Check if socket.io is already initialized
   if ((res.socket as any).server?.io) {
-    console.log('Socket already running');
     res.end();
     return;
   }
 
-  console.log('Setting up socket.io server');
-  
   const io = new Server((res.socket as any).server, {
     path: '/api/socket',
     addTrailingSlash: false,
-    cors: {
-      origin: "*",
-      methods: ["GET", "POST"]
-    },
-    transports: ['polling', 'websocket'],
-    upgradeTimeout: 30000,
+    cors: { origin: '*', methods: ['GET', 'POST'] },
+    transports: ['websocket', 'polling'],
+    allowUpgrades: true,
     pingTimeout: 25000,
-    pingInterval: 10000
+    pingInterval: 10000,
   });
-
   (res.socket as any).server.io = io;
-  console.log('Socket.io server created successfully');
+
+  const emitPresence = (gameId: string) => {
+    io.to(gameId).emit('presence-update', {
+      gameId,
+      onlinePlayerIds: onlinePlayerIds(gameId),
+      timestamp: Date.now(),
+    });
+  };
 
   io.on('connection', (socket: Socket) => {
-    console.log(`Socket connected: ${socket.id}`);
-
-    // Join game room
-    socket.on('join-game', async ({ gameId, playerId, playerName, userId }: { gameId: string, playerId: number, playerName: string, userId?: string }) => {
-      // Simple rate limiting
-      if (!checkRateLimit(socket.id, 'join-game')) {
-        return;
-      }
-
+    socket.on('join-game', async (payload: any) => {
       try {
-        console.log(`Player ${playerId} (${playerName}) joining game ${gameId}, userId: ${userId || 'guest'}`);
-        
-        // Track this connection
-        if (!activeConnections.has(gameId)) {
-          activeConnections.set(gameId, new Set());
-        }
-        activeConnections.get(gameId)!.add(socket.id);
-        socketToPlayer.set(socket.id, { gameId, playerId, userId });
+        const { gameId, playerId, playerName, userId, seatToken } = payload || {};
+        if (typeof gameId !== 'string' || !gameId) return;
 
-        // Join socket room
+        const snapshot = lobbyStore.getSnapshot(gameId);
+        const seat = snapshot ? authenticateSeat(snapshot.lobby, seatToken || null) : null;
+        const authenticated = !!seat && seat.id === playerId;
+        const alreadyJoined =
+          socket.data.gameId === gameId &&
+          socket.data.playerId === (authenticated ? seat!.id : undefined) &&
+          socket.rooms.has(gameId);
+
+        if (socket.data.gameId && socket.data.gameId !== gameId) {
+          if (typeof socket.data.playerId === 'number') {
+            unregisterPresence(socket.data.gameId, socket.data.playerId, socket.id);
+            emitPresence(socket.data.gameId);
+          }
+          await socket.leave(socket.data.gameId);
+        } else if (
+          socket.data.gameId === gameId &&
+          typeof socket.data.playerId === 'number' &&
+          (!authenticated || seat!.id !== socket.data.playerId)
+        ) {
+          // Same room, seat lost/changed (e.g. token no longer valid):
+          // drop the old seat's presence for this socket.
+          unregisterPresence(gameId, socket.data.playerId, socket.id);
+        }
+        socket.data.gameId = gameId;
+        if (authenticated) {
+          socket.data.playerId = seat!.id;
+          socket.data.playerName = playerName;
+          socket.data.userId = userId;
+        } else {
+          // Spectator: projected state with no cards, no presence broadcasts.
+          delete socket.data.playerId;
+          delete socket.data.userId;
+        }
         await socket.join(gameId);
-        console.log(`Player ${playerId} joined socket room ${gameId}`);
+        if (authenticated) {
+          registerPresence(gameId, seat!.id, socket.id);
+        }
 
-        // Mark authenticated user as connected (not guests)
-        if (userId && !userId.startsWith('guest_') && userId !== 'anonymous') {
+        if (authenticated && userId && !String(userId).startsWith('guest_') && userId !== 'anonymous') {
           import('../../lib/gameTracking').then(({ markPlayerReconnected }) => {
-            markPlayerReconnected(gameId, userId)
-              .catch((error: any) => console.error('Error marking player as connected:', error));
+            markPlayerReconnected(gameId, userId).catch((error: any) =>
+              console.error('Error marking player as connected:', error));
           });
         }
 
-        // Get current game state and send immediately
-        const lobby = await getLobby(gameId);
-        if (lobby?.gameState) {
-          socket.emit('game-state-update', {
-            gameState: lobby.gameState,
-            immediate: true,
-            timestamp: Date.now()
+        // Immediate projected snapshot (this is also the reconnect path:
+        // rejoin with seat token -> current state + version).
+        if (snapshot) {
+          const viewerId = authenticated ? seat!.id : null;
+          socket.emit('lobby-updated', {
+            gameId,
+            onlinePlayerIds: onlinePlayerIds(gameId),
+            lobby: projectLobby(snapshot.lobby, viewerId),
+            version: snapshot.version,
+            timestamp: Date.now(),
           });
-          console.log(`Sent immediate game state to player ${playerId}`);
+          if (snapshot.lobby.gameState) {
+            socket.emit('game-state-update', {
+              gameId,
+              onlinePlayerIds: onlinePlayerIds(gameId),
+              gameState: projectGameState(snapshot.lobby.gameState, viewerId),
+              version: snapshot.version,
+              immediate: true,
+              timestamp: Date.now(),
+            });
+            if (snapshot.lobby.gameState.estado === 'round_over') {
+              scheduleRoundAdvance(io, gameId);
+            }
+          }
         }
 
-        // Notify other players
-        socket.to(gameId).emit('player-joined', { playerId, playerName });
-
+        if (authenticated && !alreadyJoined) {
+          socket.to(gameId).emit('player-joined', { playerId: seat!.id, playerName });
+        }
+        // Presence for everyone in the room, joiner included (a
+        // spectator join only refreshes the spectator's own view).
+        if (authenticated) {
+          emitPresence(gameId);
+        } else {
+          socket.emit('presence-update', {
+            gameId,
+            onlinePlayerIds: onlinePlayerIds(gameId),
+            timestamp: Date.now(),
+          });
+        }
       } catch (error) {
-        console.error(`Error in join-game:`, error);
+        console.error('Error in join-game:', error);
         socket.emit('action-error', { error: 'Failed to join game' });
       }
     });
 
-    // Leave game room
-    socket.on('leave-game', async ({ gameId, playerId }: { gameId: string, playerId: number }) => {
-      try {
-        console.log(`Player ${playerId} leaving game ${gameId}`);
-        
-        // Remove from tracking
-        if (activeConnections.has(gameId)) {
-          activeConnections.get(gameId)!.delete(socket.id);
-        }
-        socketToPlayer.delete(socket.id);
-
-        // Leave socket room
-        await socket.leave(gameId);
-        
-        // Notify other players
-        socket.to(gameId).emit('player-left', { playerId });
-
-      } catch (error) {
-        console.error(`Error in leave-game:`, error);
-      }
+    socket.on('leave-game', async (payload: any) => {
+      const { gameId, playerId } = payload || {};
+      if (socket.data.playerId !== playerId || socket.data.gameId !== gameId) return;
+      await socket.leave(gameId);
+      unregisterPresence(gameId, playerId, socket.id);
+      emitPresence(gameId);
+      delete socket.data.playerId;
+      delete socket.data.gameId;
+      delete socket.data.userId;
+      socket.to(gameId).emit('player-left', { playerId, gameId });
     });
 
-    // Handle betting updates
-    socket.on('bet-made', async ({ gameId, playerId, gameState }: { gameId: string, playerId: number, gameState: any }) => {
-      if (!checkRateLimit(socket.id, 'bet-made')) {
-        return;
-      }
-
-      try {
-        console.log(`Broadcasting bet update for player ${playerId} in game ${gameId}`);
-        
-        // Immediately broadcast to all players in the game
-        socket.to(gameId).emit('game-state-update', {
-          gameState,
-          source: 'bet-made',
-          playerId,
-          timestamp: Date.now()
-        });
-        
-        console.log(`Bet update broadcasted successfully`);
-        
-      } catch (error) {
-        console.error(`Error broadcasting bet update:`, error);
-      }
-    });
-
-    // Handle game start events
-    socket.on('game-started', async ({ gameId, gameState }: { gameId: string, gameState: any }) => {
-      try {
-        console.log(`Broadcasting game start for ${gameId}`);
-        
-        // Broadcast to all players
-        io.to(gameId).emit('game-state-update', {
-          gameState,
-          source: 'game-started',
-          immediate: true,
-          timestamp: Date.now()
-        });
-        
-        console.log(`Game start broadcasted successfully`);
-        
-      } catch (error) {
-        console.error(`Error broadcasting game start:`, error);
-      }
-    });
-
-    // Handle disconnection
     socket.on('disconnect', () => {
-      console.log(`Socket disconnected: ${socket.id}`);
-      
-      // Clean up tracking
-      const playerInfo = socketToPlayer.get(socket.id);
-      if (playerInfo) {
-        const { gameId, playerId, userId } = playerInfo;
-        if (activeConnections.has(gameId)) {
-          activeConnections.get(gameId)!.delete(socket.id);
-        }
-        socketToPlayer.delete(socket.id);
-
-        // Mark authenticated user as disconnected (but don't remove from game)
-        if (userId && !userId.startsWith('guest_') && userId !== 'anonymous') {
-          import('../../lib/gameTracking').then(({ markPlayerDisconnected }) => {
-            markPlayerDisconnected(gameId, userId)
-              .catch((error: any) => console.error('Error marking player as disconnected:', error));
-          });
-        }
-
-        // Notify other players in the lobby about disconnection
-        // This helps trigger UI updates so the disconnected player's name can be hidden/dimmed
-        socket.to(gameId).emit('player-disconnected', {
-          gameId,
-          playerId,
-          userId,
-          reason: 'socket_disconnect',
-          timestamp: Date.now()
+      const { gameId, playerId, userId } = socket.data || {};
+      if (typeof playerId !== 'number' || !gameId) return;
+      if (userId && !String(userId).startsWith('guest_') && userId !== 'anonymous') {
+        import('../../lib/gameTracking').then(({ markPlayerDisconnected }) => {
+          markPlayerDisconnected(gameId, userId).catch((error: any) =>
+            console.error('Error marking player as disconnected:', error));
         });
-        
-        console.log(`Notified players in game ${gameId} about player ${playerId} disconnection`);
       }
+      unregisterPresence(gameId, playerId, socket.id);
+      emitPresence(gameId);
+      socket.to(gameId).emit('player-disconnected', {
+        gameId, playerId, userId, reason: 'socket_disconnect', timestamp: Date.now(),
+      });
     });
   });
 
   res.end();
 };
 
-export default SocketHandler; 
+export default SocketHandler;

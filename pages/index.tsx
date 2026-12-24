@@ -11,17 +11,21 @@ import UsernameSetup from '../components/UsernameSetup';
 import Logo from '../components/Logo';
 import HeaderLogo from '../components/HeaderLogo';
 import { useUser } from '@clerk/nextjs';
+import { clerkEnabled } from '../lib/clerk-config';
+import { saveSeat, loadSeat, clearSeat, seatHeaders, seatTokenFor, pendingIdempotencyKey, clearPendingIdempotencyKey } from '../lib/seat-client';
 
 interface LobbyInfo {
   players: { id: number; name: string }[];
   maxPlayers: number;
   lives: number;
   startFrom?: 'one' | 'max';
+  gameStarted?: boolean;
+  gameState?: any;
+  onlinePlayerIds?: number[];
 }
 
-export default function Home() {
+function HomeInner({ user, isLoaded }: { user: any; isLoaded: boolean }) {
   const { t } = useLanguage();
-  const { user, isLoaded } = useUser();
   const { isGuest, guestName } = useGuest();
   const socket = useContext(SocketContext);
   const [gameId, setGameId] = useState<string>('');
@@ -34,7 +38,26 @@ export default function Home() {
   const [lobbyInfo, setLobbyInfo] = useState<LobbyInfo | null>(null);
   const [gameStarted, setGameStarted] = useState<boolean>(false);
   const pollingRef = useRef<NodeJS.Timeout | null>(null);
+  // Version guard: ignore lobby payloads older than the last applied
+  // store version for this game (equal is an idempotent refresh).
+  const lastLobbyVersionRef = useRef<{ gameId: string; version: number }>({ gameId: '', version: 0 });
+  const applyLobby = (lobby: any, version?: number, gid: string = gameId): boolean => {
+    if (!lobby) return false;
+    if (typeof version === 'number') {
+      if (lastLobbyVersionRef.current.gameId !== gid) {
+        lastLobbyVersionRef.current = { gameId: gid, version: 0 };
+      }
+      if (version < lastLobbyVersionRef.current.version) return false;
+      lastLobbyVersionRef.current = { gameId: gid, version };
+    }
+    setLobbyInfo(lobby);
+    return true;
+  };
   const [showUsernameSetup, setShowUsernameSetup] = useState<boolean>(false);
+  // Pending create/join: first create after Render free-tier sleep can
+  // take ~10s (cold start); show progress + block double-clicks.
+  const [creating, setCreating] = useState<boolean>(false);
+  const [joining, setJoining] = useState<boolean>(false);
 
   // Set default player name from user when loaded or from guest name
   useEffect(() => {
@@ -48,11 +71,43 @@ export default function Home() {
     // Users can enter their own preferred names
   }, [isLoaded, user, isGuest, playerName, guestName]);
 
+  // Restore a saved seat after a page refresh: if the lobby still exists
+  // and our seat is still in it, rejoin as the same player.
+  useEffect(() => {
+    const seat = loadSeat();
+    if (!seat) return;
+    (async () => {
+      try {
+        const response = await fetch(`/api/lobby-info/${seat.gameId}?playerId=${seat.playerId}`, {
+          headers: { 'x-seat-token': seat.seatToken },
+        });
+        const data = await response.json();
+        if (
+          data.status === 'success' &&
+          data.lobby?.players?.some((p: any) => p.id === seat.playerId)
+        ) {
+          setGameId(seat.gameId);
+          setPlayerId(seat.playerId);
+          if (seat.playerName) setPlayerName(seat.playerName);
+          applyLobby(data.lobby, data.version, seat.gameId);
+          setGameStarted(!!data.lobby.gameStarted);
+        } else {
+          clearSeat();
+        }
+      } catch {
+        // network hiccup: keep the saved seat for a later retry
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleUsernameSet = (username: string) => {
     setShowUsernameSetup(false);
   };
 
   const createGame = async () => {
+    if (creating) return;
+    setCreating(true);
     try {
       setError('');
       const response = await fetch('/api/create-game', {
@@ -68,9 +123,12 @@ export default function Home() {
       });
       const data = await response.json();
       if (data.status === 'success') {
+        if (data.seat_token) {
+          saveSeat({ gameId: data.game_id, playerId: data.player_id, seatToken: data.seat_token, playerName });
+        }
         setGameId(data.game_id);
         setPlayerId(data.player_id);
-        setLobbyInfo(data.lobby);
+        applyLobby(data.lobby, data.version, data.game_id);
         setError('');
       } else {
         setError(data.error || t('failed_to_create'));
@@ -78,10 +136,14 @@ export default function Home() {
     } catch (error) {
       console.error('Error creating game:', error);
       setError(t('failed_to_connect'));
+    } finally {
+      setCreating(false);
     }
   };
 
   const joinGame = async (id: string) => {
+    if (joining) return;
+    setJoining(true);
     try {
       setError('');
       const response = await fetch(`/api/join-game/${id}`, {
@@ -93,9 +155,12 @@ export default function Home() {
       });
       const data = await response.json();
       if (data.status === 'success') {
+        if (data.seat_token) {
+          saveSeat({ gameId: id, playerId: data.player_id, seatToken: data.seat_token, playerName });
+        }
         setPlayerId(data.player_id);
         setGameId(id);
-        setLobbyInfo(data.lobby);
+        applyLobby(data.lobby, data.version, id);
         setError('');
       } else {
         setError(data.error || t('failed_to_join'));
@@ -103,6 +168,8 @@ export default function Home() {
     } catch (error) {
       console.error('Error joining game:', error);
       setError(t('failed_to_connect'));
+    } finally {
+      setJoining(false);
     }
   };
 
@@ -117,6 +184,7 @@ export default function Home() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            ...seatHeaders(gameId),
           },
           body: JSON.stringify({ player_id: playerId }),
         });
@@ -138,10 +206,12 @@ export default function Home() {
     }
     
     // Clear local state
+    clearSeat();
     setGameId('');
     setPlayerId(null);
     setJoinGameId('');
     setLobbyInfo(null);
+    lastLobbyVersionRef.current = { gameId: '', version: 0 };
     setGameStarted(false);
     setError('');
     if (pollingRef.current) {
@@ -152,50 +222,20 @@ export default function Home() {
 
   const handleReturnToLobby = async () => {
     if (!gameId || !playerId) return;
-    
-    // Check if this player is the host
     const isHost = lobbyInfo?.players?.[0]?.id === playerId;
-    
     if (isHost) {
-      // Host: Make API call to reset game state
+      // Host resets the game server-side; the response (and the
+      // lobby-returned/lobby-updated socket push) carry the new lobby.
       try {
         const response = await fetch(`/api/return-to-lobby/${gameId}`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: { 'Content-Type': 'application/json', ...seatHeaders(gameId) },
           body: JSON.stringify({ player_id: playerId }),
         });
-        
         const data = await response.json();
         if (data.status === 'success') {
-          // Successfully reset to lobby state
           setGameStarted(false);
-          // Post-game cleanup - only use forceCleanup for the first refresh, then regular refreshes
-          const refreshLobby = async (attempts = 0) => {
-            try {
-              // Only use forceCleanup for the very first refresh after returning from game
-              const useForceCleanup = attempts === 0;
-              const url = useForceCleanup 
-                ? `/api/lobby-info/${gameId}?playerId=${playerId}&forceCleanup=true`
-                : `/api/lobby-info/${gameId}?playerId=${playerId}`;
-              
-              const lobbyResponse = await fetch(url);
-              const lobbyData = await lobbyResponse.json();
-              if (lobbyData.status === 'success') {
-                setLobbyInfo(lobbyData.lobby);
-                console.log(`Host lobby refreshed ${useForceCleanup ? 'with cleanup' : 'normally'} (attempt ${attempts + 1}):`, lobbyData.lobby.players.length, 'players');
-              }
-              // Only do 2 follow-up refreshes instead of 3, and with longer delays
-              if (attempts < 2) {
-                const delay = attempts === 0 ? 2000 : 10000; // 2s, then 10s
-                setTimeout(() => refreshLobby(attempts + 1), delay);
-              }
-            } catch (error) {
-              console.error('Error refreshing lobby info:', error);
-            }
-          };
-          refreshLobby();
+          if (data.lobby) applyLobby(data.lobby, data.version);
         } else {
           console.error('Failed to return to lobby:', data.error);
           setError(data.error || 'Failed to return to lobby');
@@ -205,47 +245,40 @@ export default function Home() {
         setError('Failed to return to lobby');
       }
     } else {
-      // Non-host: Just update local state (triggered by socket event)
-      console.log('Non-host player returning to lobby via socket event');
+      // Non-host: the lobby-returned socket event brought us here; fetch
+      // the current lobby once (pure read, no cleanup side effects).
       setGameStarted(false);
-      // Post-game cleanup - only use forceCleanup for the first refresh, then regular refreshes
-      const refreshLobby = async (attempts = 0) => {
-        try {
-          // Only use forceCleanup for the very first refresh after returning from game
-          const useForceCleanup = attempts === 0;
-          const url = useForceCleanup 
-            ? `/api/lobby-info/${gameId}?playerId=${playerId}&forceCleanup=true`
-            : `/api/lobby-info/${gameId}?playerId=${playerId}`;
-          
-          const lobbyResponse = await fetch(url);
-          const lobbyData = await lobbyResponse.json();
-          if (lobbyData.status === 'success') {
-            setLobbyInfo(lobbyData.lobby);
-            console.log(`Non-host lobby refreshed ${useForceCleanup ? 'with cleanup' : 'normally'} (attempt ${attempts + 1}):`, lobbyData.lobby.players.length, 'players');
-          }
-          // Only do 2 follow-up refreshes instead of 3, and with longer delays
-          if (attempts < 2) {
-            const delay = attempts === 0 ? 2000 : 10000; // 2s, then 10s
-            setTimeout(() => refreshLobby(attempts + 1), delay);
-          }
-        } catch (error) {
-          console.error('Error refreshing lobby info:', error);
-        }
-      };
-      refreshLobby();
+      try {
+        const lobbyResponse = await fetch(`/api/lobby-info/${gameId}`, { headers: seatHeaders(gameId) });
+        const lobbyData = await lobbyResponse.json();
+        if (lobbyData.status === 'success') applyLobby(lobbyData.lobby, lobbyData.version);
+      } catch (error) {
+        console.error('Error refreshing lobby info:', error);
+      }
     }
   };
 
-  // Poll lobby info less frequently - WebSocket should handle most updates
+  // Socket push (lobby-updated) is primary; fallback poll every 2s with
+  // ETag (unchanged = cheap 304) so a missed push — join, leave, game
+  // start — self-heals in ~2s instead of sitting stale for 15s
+  // (playtest round 2: host saw guest join ~8s late).
+  const lobbyEtagRef = useRef<string | null>(null);
   useEffect(() => {
     if (gameId && playerId && !gameStarted) {
       const poll = async () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         try {
-          const response = await fetch(`/api/lobby-info/${gameId}?playerId=${playerId}`);
+          const response = await fetch(`/api/lobby-info/${gameId}?light=1`, {
+            headers: {
+              ...seatHeaders(gameId),
+              ...(lobbyEtagRef.current ? { 'If-None-Match': lobbyEtagRef.current } : {}),
+            },
+          });
+          if (response.status === 304) return;
           const data = await response.json();
           if (data.status === 'success') {
-            setLobbyInfo(data.lobby);
-            if (data.lobby.gameStarted) {
+            lobbyEtagRef.current = response.headers.get('ETag');
+            if (applyLobby(data.lobby, data.version) && data.lobby.gameStarted) {
               setGameStarted(true);
             }
           }
@@ -254,214 +287,187 @@ export default function Home() {
         }
       };
       poll();
-              pollingRef.current = setInterval(poll, 3000); // Poll every 3 seconds to reduce server load
+      pollingRef.current = setInterval(poll, 2000);
       return () => {
         if (pollingRef.current) clearInterval(pollingRef.current);
       };
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId, playerId, gameStarted]);
 
-  // Listen for lobby updates via socket and join game room
+  // Join the game room (push-only socket) and apply versioned lobby pushes.
+  // 'connect' fires on first connect AND every reconnect, so joining inside
+  // it restores presence + immediate projected state after a drop.
   useEffect(() => {
     if (gameId && playerId && !gameStarted && socket) {
-      // Join the game room so the server knows this socket belongs to this player/game
-      console.log(`Joining game room ${gameId} as player ${playerId}`);
-      socket.emit('join-game', { 
-        gameId, 
-        playerId, 
-        playerName: playerName || `Player ${playerId}` 
-      });
+      const joinRoom = () => {
+        socket.emit('join-game', {
+          gameId,
+          playerId,
+          playerName: playerName || t('player_default', { id: playerId }),
+          seatToken: seatTokenFor(gameId) || undefined,
+        });
+      };
+      if (socket.connected) joinRoom();
+      socket.on('connect', joinRoom);
+
+      const refreshLobby = () => {
+        fetch(`/api/lobby-info/${gameId}`, { headers: seatHeaders(gameId) })
+          .then((response) => response.json())
+          .then((lobbyData) => {
+            if (lobbyData.status === 'success' && applyLobby(lobbyData.lobby, lobbyData.version)) {
+              if (lobbyData.lobby.gameStarted) setGameStarted(true);
+            }
+          })
+          .catch((error) => console.error('Error refreshing lobby:', error));
+      };
 
       const handleLobbyUpdate = (data: any) => {
-        console.log('Received lobby update:', data);
-        if (data.gameId === gameId) {
-          // Refresh lobby info to get the latest player list
-          fetch(`/api/lobby-info/${gameId}?playerId=${playerId}`)
-            .then(response => response.json())
-            .then(lobbyData => {
-              if (lobbyData.status === 'success') {
-                setLobbyInfo(lobbyData.lobby);
-                console.log('Updated lobby after socket notification:', lobbyData.lobby.players.length, 'players');
-              }
-            })
-            .catch(error => console.error('Error refreshing lobby after update:', error));
-        }
-      };
-
-      const handlePlayerDisconnected = (data: any) => {
-        console.log('Player disconnected:', data);
-        // Trigger lobby refresh (no force cleanup for normal disconnects)
-        fetch(`/api/lobby-info/${gameId}?playerId=${playerId}`)
-          .then(response => response.json())
-          .then(lobbyData => {
-            if (lobbyData.status === 'success') {
-              setLobbyInfo(lobbyData.lobby);
-              console.log('Updated lobby after player disconnect:', lobbyData.lobby.players.length, 'players');
-            }
-          })
-          .catch(error => console.error('Error refreshing lobby after disconnect:', error));
-      };
-
-      const handlePlayerLeft = (data: any) => {
-        console.log('Player left:', data);
-        // Trigger immediate lobby refresh to update player list
-        fetch(`/api/lobby-info/${gameId}?playerId=${playerId}`)
-          .then(response => response.json())
-          .then(lobbyData => {
-            if (lobbyData.status === 'success') {
-              setLobbyInfo(lobbyData.lobby);
-              console.log('Updated lobby after player left:', lobbyData.lobby.players.length, 'players');
-            }
-          })
-          .catch(error => console.error('Error refreshing lobby after player left:', error));
-      };
-
-      const handleForceLobbyRefresh = (data: any) => {
-        console.log('Force lobby refresh triggered:', data);
-        
-        // For immediate between-games cleanup, refresh multiple times with shorter intervals
-        if (data.immediate || data.reason === 'player_disconnect_lobby') {
-          console.log('Immediate between-games cleanup detected - using aggressive refresh');
-          
-          // First immediate refresh with forceCleanup for post-game cleanup
-          fetch(`/api/lobby-info/${gameId}?playerId=${playerId}&forceCleanup=true`)
-            .then(response => response.json())
-            .then(lobbyData => {
-              if (lobbyData.status === 'success') {
-                setLobbyInfo(lobbyData.lobby);
-                console.log('Immediate refreshed lobby:', lobbyData.lobby.players.length, 'players');
-              }
-            })
-            .catch(error => console.error('Error in immediate lobby refresh:', error));
-          
-          // Follow-up refresh WITHOUT forceCleanup after 3 seconds
-          setTimeout(() => {
-            fetch(`/api/lobby-info/${gameId}?playerId=${playerId}`)
-              .then(response => response.json())
-              .then(lobbyData => {
-                if (lobbyData.status === 'success') {
-                  setLobbyInfo(lobbyData.lobby);
-                  console.log('Follow-up refreshed lobby:', lobbyData.lobby.players.length, 'players');
-                }
-              })
-              .catch(error => console.error('Error in follow-up lobby refresh:', error));
-          }, 3000);
+        if (data.gameId !== gameId) return;
+        if (data.lobby) {
+          if (applyLobby(data.lobby, data.version) && data.lobby.gameStarted) {
+            setGameStarted(true);
+          }
         } else {
-          // Regular refresh (no force cleanup for regular refreshes)
-          fetch(`/api/lobby-info/${gameId}?playerId=${playerId}`)
-            .then(response => response.json())
-            .then(lobbyData => {
-              if (lobbyData.status === 'success') {
-                setLobbyInfo(lobbyData.lobby);
-                console.log('Regular refreshed lobby:', lobbyData.lobby.players.length, 'players');
-              }
-            })
-            .catch(error => console.error('Error in regular lobby refresh:', error));
+          refreshLobby();
         }
       };
-
-      // Handle game start events for immediate transition
+      const handlePresenceUpdate = (data: any) => {
+        if (data?.gameId && data.gameId !== gameId) return;
+        if (Array.isArray(data?.onlinePlayerIds)) {
+          setLobbyInfo((prev) => prev ? { ...prev, onlinePlayerIds: data.onlinePlayerIds } : prev);
+        }
+      };
+      const handlePresence = (data: any) => {
+        // player-joined/left/disconnected: presence only; the authoritative
+        // player list arrives via lobby-updated, this fetch is a fallback.
+        if (data?.gameId && data.gameId !== gameId) return;
+        refreshLobby();
+      };
       const handleGameStarted = (data: any) => {
-        console.log('Received game-started event in Home component:', data);
-        if (data.gameId === gameId) {
-          console.log('Game started detected via socket, transitioning immediately');
-          setGameStarted(true);
+        if (data.gameId && data.gameId !== gameId) return;
+        if (typeof data.version === 'number') {
+          if (lastLobbyVersionRef.current.gameId === gameId &&
+              data.version < lastLobbyVersionRef.current.version) return;
+          lastLobbyVersionRef.current = { gameId, version: data.version };
         }
+        setGameStarted(true);
       };
-
       const handleGameStateUpdate = (data: any) => {
-        console.log('Received game-state-update in Home component:', data);
-        if (data.source === 'game-start' && data.immediate) {
-          console.log('Game start detected via game-state-update, transitioning immediately');
-          setGameStarted(true);
-        }
+        // A game-state push while sitting in the lobby means the game
+        // started (return-to-lobby no longer emits game-state-update).
+        if (data.gameId && data.gameId !== gameId) return;
+        if (data.gameState) handleGameStarted(data);
       };
 
       socket.on('lobby-updated', handleLobbyUpdate);
-      socket.on('player-disconnected', handlePlayerDisconnected);
-      socket.on('player-left', handlePlayerLeft);
-      socket.on('force-lobby-refresh', handleForceLobbyRefresh);
+      socket.on('presence-update', handlePresenceUpdate);
+      socket.on('player-joined', handlePresence);
+      socket.on('player-disconnected', handlePresence);
+      socket.on('player-left', handlePresence);
       socket.on('game-started', handleGameStarted);
       socket.on('game-state-update', handleGameStateUpdate);
-      
+
       return () => {
+        socket.off('connect', joinRoom);
         socket.off('lobby-updated', handleLobbyUpdate);
-        socket.off('player-disconnected', handlePlayerDisconnected);
-        socket.off('player-left', handlePlayerLeft);
-        socket.off('force-lobby-refresh', handleForceLobbyRefresh);
+        socket.off('presence-update', handlePresenceUpdate);
+        socket.off('player-joined', handlePresence);
+        socket.off('player-disconnected', handlePresence);
+        socket.off('player-left', handlePresence);
         socket.off('game-started', handleGameStarted);
         socket.off('game-state-update', handleGameStateUpdate);
-        // Leave the game room when component unmounts or dependencies change
-        socket.emit('leave-game', { gameId, playerId });
+        // Deliberately NO socket 'leave-game' here: this cleanup runs on
+        // the lobby->game transition, and the leave could be processed
+        // after the Game component's re-join, kicking the socket out of
+        // the room for the whole game (in-game pushes missed, updates
+        // rode the fallback poll, lobby-returned never arrived).
+        // Explicit leaving is handleLeaveGame's job.
       };
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId, playerId, gameStarted, socket, playerName]);
 
-  // Additional polling for players in game to detect lobby return
+  // lobby-returned push handled at page level in BOTH phases (the Game
+  // component also listens, but this guarantees the transition even if
+  // that listener is gone). Payload carries the projected lobby.
+  useEffect(() => {
+    if (!gameId || !playerId || !socket) return;
+    const onLobbyReturned = (data: any) => {
+      if (data?.gameId && data.gameId !== gameId) return;
+      if (data?.lobby) applyLobby(data.lobby, data.version);
+      setGameStarted(false);
+    };
+    socket.on('lobby-returned', onLobbyReturned);
+    return () => {
+      socket.off('lobby-returned', onLobbyReturned);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameId, playerId, socket]);
+
+  // Fallback for a missed lobby-returned push: poll lobby-info every 2s
+  // (ETag 304 when unchanged). A single detection suffices — the version
+  // guard makes it unambiguous: return-to-lobby commits a version newer
+  // than anything seen while the game was running, and gameStarted only
+  // flips false via that transition. (Was 20s x 2 detections = up to 40s
+  // stranded on the game-over screen, playtest round 2.)
   useEffect(() => {
     if (gameId && playerId && gameStarted) {
-      let consecutiveLobbyDetections = 0; // Track consecutive detections to avoid false positives
-      
       const pollForLobbyReturn = async () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         try {
-          const response = await fetch(`/api/lobby-info/${gameId}?playerId=${playerId}`);
+          const response = await fetch(`/api/lobby-info/${gameId}?light=1`, {
+            headers: {
+              ...seatHeaders(gameId),
+              ...(lobbyEtagRef.current ? { 'If-None-Match': lobbyEtagRef.current } : {}),
+            },
+          });
+          if (response.status === 304) return;
           const data = await response.json();
-          
-          if (data.status === 'success' && !data.lobby.gameStarted) {
-            consecutiveLobbyDetections++;
-            console.log(`Detected potential lobby return (${consecutiveLobbyDetections}/2) - gameStarted: false`);
-            
-            // Only return to lobby after 2 consecutive detections to avoid race conditions
-            // This prevents false positives during game initialization
-            if (consecutiveLobbyDetections >= 2) {
-              console.log('Confirmed lobby return via polling - returning to lobby');
+          if (data.status === 'success') {
+            lobbyEtagRef.current = response.headers.get('ETag');
+            if (!data.lobby.gameStarted &&
+                typeof data.version === 'number' &&
+                data.version > lastLobbyVersionRef.current.version) {
+              applyLobby(data.lobby, data.version);
               setGameStarted(false);
-              setLobbyInfo(data.lobby);
-              
-              // Trigger cleanup to catch any players who left during the game
-              setTimeout(async () => {
-                try {
-                  const refreshResponse = await fetch(`/api/lobby-info/${gameId}?playerId=${playerId}&forceCleanup=true`);
-                  const refreshData = await refreshResponse.json();
-                  if (refreshData.status === 'success') {
-                    setLobbyInfo(refreshData.lobby);
-                    console.log('Lobby cleanup after confirmed return:', refreshData.lobby.players.length, 'players');
-                  }
-                } catch (error) {
-                  console.error('Error in lobby cleanup after return:', error);
-                }
-              }, 2000); // Increased delay to allow game state to stabilize
+            } else if (typeof data.version === 'number' &&
+                       data.version > lastLobbyVersionRef.current.version) {
+              lastLobbyVersionRef.current = { gameId, version: data.version };
             }
-          } else {
-            // Reset counter if game is still active
-            consecutiveLobbyDetections = 0;
           }
         } catch (e) {
-          // Reset counter on error
-          consecutiveLobbyDetections = 0;
+          // ignore; next tick retries
         }
       };
-      
-      // Poll every 20 seconds while in game to detect lobby return (reduced frequency)
-      const pollInterval = setInterval(pollForLobbyReturn, 20000);
+      const pollInterval = setInterval(pollForLobbyReturn, 2000);
       return () => clearInterval(pollInterval);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId, playerId, gameStarted]);
 
-  // Start game handler (host only)
+  // Start game handler (host only). Idempotency key is reused while the
+  // same start is pending, so a double-click starts exactly one game.
   const handleStartGame = async () => {
     if (!gameId) return;
+    const signature = `start-game:${gameId}`;
     try {
       const response = await fetch(`/api/start-game/${gameId}`, {
         method: 'POST',
+        headers: { ...seatHeaders(gameId), 'x-idempotency-key': pendingIdempotencyKey(signature) },
       });
       const data = await response.json();
+      clearPendingIdempotencyKey(signature);
       if (data.status === 'success') {
+        if (typeof data.version === 'number') {
+          lastLobbyVersionRef.current = { gameId, version: data.version };
+        }
         setGameStarted(true);
       } else {
         setError(data.error || t('failed_to_create'));
       }
     } catch (e) {
+      // No response: keep the pending key so a retry is the same action.
       setError(t('failed_to_create'));
     }
   };
@@ -497,11 +503,17 @@ export default function Home() {
         <div className={styles.section}>
           <h3>{t('players_count', { current: lobbyInfo.players.length, max: lobbyInfo.maxPlayers })}</h3>
           <ul style={{ listStyle: 'none', padding: 0 }}>
-            {lobbyInfo.players.map((p) => (
-              <li key={p.id} style={{ fontWeight: p.id === playerId ? 'bold' : 'normal' }}>
-                {p.name}
-              </li>
-            ))}
+            {lobbyInfo.players.map((p) => {
+              const offline = !!lobbyInfo.onlinePlayerIds && !lobbyInfo.onlinePlayerIds.includes(p.id);
+              return (
+                <li key={p.id} style={{
+                  fontWeight: p.id === playerId ? 'bold' : 'normal',
+                  opacity: offline ? 0.45 : 1,
+                }}>
+                  {p.name}{offline ? ` ⚠️ ${t('offline')}` : ''}
+                </li>
+              );
+            })}
           </ul>
           <p className={styles.lobbyInfo}>{t('lives')}: <b>{lobbyInfo.lives}</b></p>
           <p className={styles.lobbyInfo}>{t('start_game_from')}: <b>{lobbyInfo.startFrom === 'max' ? t('max_cards') : t('one_card')}</b></p>
@@ -609,9 +621,9 @@ export default function Home() {
           <button
             onClick={createGame}
             className={styles.button}
-            disabled={!playerName}
+            disabled={!playerName || creating}
           >
-                            {t('create_new_lobby')}
+                            {creating ? `${t('create_new_lobby')}…` : t('create_new_lobby')}
           </button>
         </div>
         
@@ -628,9 +640,9 @@ export default function Home() {
             <button
               onClick={() => joinGame(joinGameId)}
               className={styles.button}
-              disabled={!joinGameId || !playerName}
+              disabled={!joinGameId || !playerName || joining}
             >
-                              {t('join_lobby')}
+                              {joining ? `${t('join_lobby')}…` : t('join_lobby')}
             </button>
           </div>
         </div>
@@ -731,3 +743,13 @@ export default function Home() {
     </AuthWrapper>
   );
 } 
+function HomeWithClerk() {
+  const { user, isLoaded } = useUser();
+  return <HomeInner user={user} isLoaded={isLoaded} />;
+}
+
+export default function Home() {
+  // Clerk optional (Phase 3): no keys -> guest-only, no Clerk hooks.
+  if (!clerkEnabled) return <HomeInner user={null} isLoaded={true} />;
+  return <HomeWithClerk />;
+}

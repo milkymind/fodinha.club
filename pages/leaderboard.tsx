@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/router';
 import { useUser } from '@clerk/nextjs';
+import { clerkEnabled } from '../lib/clerk-config';
 import AuthWrapper from '../components/AuthWrapper';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -72,9 +73,8 @@ const getMetrics = (t: (key: string) => string) => [
   }
 ];
 
-export default function LeaderboardPage() {
+function LeaderboardInner({ user }: { user: any }) {
   const router = useRouter();
-  const { user } = useUser();
   const { t } = useLanguage();
   const { isDarkMode } = useTheme();
   
@@ -107,6 +107,10 @@ export default function LeaderboardPage() {
       if (data.status === 'success') {
         setLeaderboardData(data.leaderboard);
         setLastRefresh(new Date());
+      } else if (data.status === 'unavailable') {
+        // No DATABASE_URL on this server: clean empty state.
+        setLeaderboardData(null);
+        setError(t('leaderboard_unavailable'));
       } else {
         setError(data.error || t('error_loading_leaderboard'));
       }
@@ -627,3 +631,13 @@ export default function LeaderboardPage() {
     </AuthWrapper>
   );
 } 
+function LeaderboardWithClerk() {
+  const { user } = useUser();
+  return <LeaderboardInner user={user} />;
+}
+
+export default function LeaderboardPage() {
+  // Clerk optional (Phase 3): no keys -> guest view, no Clerk hooks.
+  if (!clerkEnabled) return <LeaderboardInner user={null} />;
+  return <LeaderboardWithClerk />;
+}

@@ -10,6 +10,9 @@ import styles from '../../../styles/Game.module.css';
 
 interface PlayerHandProps {
   cards: string[];
+  // Cards held, including ones hidden from this player (one-card forehead
+  // hands: the server never sends your own card, only the count).
+  handCount?: number;
   manilha?: string;
   gameState: string; // 'apostas', 'jogando', etc.
   isMyTurn: boolean;
@@ -21,6 +24,7 @@ interface PlayerHandProps {
 
 export const PlayerHand = memo<PlayerHandProps>(({
   cards,
+  handCount,
   manilha,
   gameState,
   isMyTurn,
@@ -68,8 +72,8 @@ export const PlayerHand = memo<PlayerHandProps>(({
     return cards.indexOf(sortedCard);
   };
 
-  // Don't render if no cards
-  if (!cards || cards.length === 0) {
+  // Don't render if no cards (handCount covers the hidden forehead card)
+  if ((!cards || cards.length === 0) && !(isOneCardHand && (handCount ?? 0) > 0)) {
     return null;
   }
 

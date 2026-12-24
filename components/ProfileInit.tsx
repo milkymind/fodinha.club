@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { useUser } from '@clerk/nextjs';
+import { clerkEnabled } from '../lib/clerk-config';
 
-export default function ProfileInit() {
+function ProfileInitInner() {
   const { user, isLoaded } = useUser();
 
   useEffect(() => {
@@ -30,3 +31,8 @@ export default function ProfileInit() {
   // This component doesn't render anything visible
   return null;
 } 
+export default function ProfileInit() {
+  // Clerk optional: no provider -> no hooks, no profile sync.
+  if (!clerkEnabled) return null;
+  return <ProfileInitInner />;
+}

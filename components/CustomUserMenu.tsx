@@ -6,6 +6,7 @@ import { useGuest } from '../contexts/GuestContext'
 import { useTheme } from '../contexts/ThemeContext'
 import { useScroll } from '../contexts/ScrollContext'
 import BugReportModal from '../src/components/BugReportModal'
+import { clerkEnabled } from '../lib/clerk-config'
 
 interface CustomUserMenuProps {
   gameId?: string;
@@ -14,12 +15,24 @@ interface CustomUserMenuProps {
   hideOnScroll?: boolean;
 }
 
-export default function CustomUserMenu({ gameId, playerId, isGuest = false, hideOnScroll = false }: CustomUserMenuProps) {
+interface ClerkMenuState {
+  user: any;
+  isLoaded: boolean;
+  signOut: () => void;
+  openUserProfile: () => void;
+}
+
+// Inner menu receives Clerk state as props so the guest-only build
+// (no Clerk keys, no ClerkProvider) never calls Clerk hooks.
+function CustomUserMenuInner({ gameId, playerId, isGuest: isGuestProp = false, hideOnScroll = false, clerk }: CustomUserMenuProps & { clerk: ClerkMenuState | null }) {
+  const isGuest = isGuestProp || !clerk;
+  const user = clerk?.user ?? null;
+  const isLoaded = clerk?.isLoaded ?? true;
+  const signOut = clerk?.signOut ?? (() => {});
+  const openUserProfile = clerk?.openUserProfile ?? (() => {});
   const [isOpen, setIsOpen] = useState(false)
   const [isBugModalOpen, setIsBugModalOpen] = useState(false)
   const router = useRouter()
-  const { user, isLoaded } = useUser()
-  const { signOut, openUserProfile } = useClerk()
   const { t, toggleLanguage, language } = useLanguage()
   const { guestName, setIsGuest } = useGuest()
   const { isDarkMode, toggleTheme } = useTheme()
@@ -40,7 +53,7 @@ export default function CustomUserMenu({ gameId, playerId, isGuest = false, hide
     }
   }, [isLoaded, user, isGuest, setIsGuest])
 
-  const displayName = isGuest ? guestName : (user?.firstName || user?.username || 'Player')
+  const displayName = isGuest ? (guestName || 'Guest') : (user?.firstName || user?.username || 'Player')
 
   const handleSignOut = () => {
     if (isGuest) {
@@ -186,7 +199,7 @@ export default function CustomUserMenu({ gameId, playerId, isGuest = false, hide
             {/* Menu Actions */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               {/* Guest Sign In Section */}
-              {isGuest && (
+              {isGuest && clerk && (
                 <div style={{
                   backgroundColor: '#6366f1',
                   borderRadius: '6px',
@@ -457,3 +470,19 @@ export default function CustomUserMenu({ gameId, playerId, isGuest = false, hide
     </>
   )
 } 
+function CustomUserMenuWithClerk(props: CustomUserMenuProps) {
+  const { user, isLoaded } = useUser()
+  const { signOut, openUserProfile } = useClerk()
+  return (
+    <CustomUserMenuInner
+      {...props}
+      clerk={{ user, isLoaded, signOut: () => { void signOut() }, openUserProfile: () => { openUserProfile() } }}
+    />
+  )
+}
+
+export default function CustomUserMenu(props: CustomUserMenuProps) {
+  // Clerk optional (Phase 3): no keys -> guest menu, no Clerk hooks.
+  if (!clerkEnabled) return <CustomUserMenuInner {...props} clerk={null} />
+  return <CustomUserMenuWithClerk {...props} />
+}

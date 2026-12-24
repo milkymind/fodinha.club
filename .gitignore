@@ -86,3 +86,7 @@ pids
 *.sqlite3
 
 
+
+# Local game database (contains live lobby/player data)
+db.json
+db *.json

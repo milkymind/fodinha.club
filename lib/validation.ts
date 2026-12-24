@@ -4,15 +4,21 @@ import { z } from 'zod';
 export const playCardSchema = z.object({
   player_id: z.number().int().positive().max(100), // Reasonable limit
   card_index: z.number().int().min(0).max(13), // Max 13 cards in hand
+  seat_token: z.string().min(1).max(200).optional(),
+  idempotency_key: z.string().min(8).max(128).optional(),
 });
 
 export const makeBetSchema = z.object({
   player_id: z.number().int().positive().max(100),
   bet: z.number().int().min(0).max(13), // Can't bet more than max cards
+  seat_token: z.string().min(1).max(200).optional(),
+  idempotency_key: z.string().min(8).max(128).optional(),
 });
 
 export const startRoundSchema = z.object({
   player_id: z.number().int().positive().max(100),
+  seat_token: z.string().min(1).max(200).optional(),
+  idempotency_key: z.string().min(8).max(128).optional(),
 });
 
 // Game Creation Validation

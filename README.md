@@ -40,7 +40,7 @@ Predict the number of **tricks** (round wins) you'll win each round. Get it wron
 - The **highest card** wins the trick (manilha beats all)
 - **Card Cancellation**: Cards of equal strength cancel in pairs as played
 - **Final Round Logic**: Special tie-breaking using pair completion order
-- If all cards cancel, the trick multiplier increases for the next round
+- If all cards cancel, the pot grows by 1 (+1 house rule): the next trick's winner collects the whole pot
 - **Crown indicator** (👑) shows the current winning card
 
 #### 🎯 Scoring & Lives
@@ -48,7 +48,21 @@ Predict the number of **tricks** (round wins) you'll win each round. Get it wron
 - **Exact match**: Keep all lives
 - **Wrong prediction**: Lose 1 life per wrong prediction.
 - Players with **0 lives are eliminated**
-- In games with 2-4 players the game ends when 1 player is eliminated. With 5-8 players it ends with 2 players eliminated. 9-10 player games end when 3 players are eliminated.
+- The game ends when any player is eliminated; the remaining players win.
+
+---
+
+## 👀 Spectators & Presence
+
+Anyone holding a lobby code can spectate: they receive the public game
+state (table cards, bets, lives, scores) but **never any player's hand**
+— hands are projected per seat on the server, and spectators have no
+seat. This is the current intended stance; closing spectator access
+entirely is a product decision that hasn't been made.
+
+Players with a live connection are tracked per seat (socket presence);
+a disconnected player's card is dimmed with an "Offline /
+Desconectado" label in the lobby and in game until they reconnect.
 
 ---
 
@@ -66,12 +80,11 @@ Predict the number of **tricks** (round wins) you'll win each round. Get it wron
    - **Environment**: Node.js
 6. Click **Deploy**
 
-✅ **Production Benefits**: 
-- **Persistent SQLite database** with Drizzle ORM (no data loss on restarts)
-- Reliable hosting with consistent performance
+✅ **Production notes**:
+- **Live games are in-memory in the single Node process** (see Persistence below): run exactly **1 instance**; deploys/restarts/sleep wipe live games.
+- Optional Postgres (via `DATABASE_URL`) stores profiles/leaderboard/history only — gameplay works without it.
 - Full Node.js environment with real-time Socket.IO support
 - Automatic SSL certificates and custom domains
-- Built-in database backups and health monitoring
 
 ### 🖥️ Option 2: Run Locally
 
@@ -131,10 +144,8 @@ npm run start
 - **Post-game return to lobby** functionality
 
 ### 🔧 Technical Features
-- **Conservative cleanup logic** prevents accidental player removal
+- **Players leave only explicitly**; GETs never remove anyone, TTL reaps abandoned lobbies
 - **Socket connection resilience** with automatic reconnection
-- **Rate limiting** with intelligent backoff strategies
-- **Database integrity** with automatic health checks
 - **Error reporting system** with GitHub webhook integration
 - **Comprehensive logging** for debugging and monitoring
 
@@ -143,11 +154,21 @@ npm run start
 ## 🛠️ Technical Architecture
 
 ### Backend Infrastructure
-- **Next.js API Routes** for game logic and state management
-- **Socket.IO** for real-time communication and event broadcasting
-- **SQLite + Drizzle ORM** for persistent data storage
-- **In-memory caching** for active game state with database fallback
-- **Middleware authentication** for secure API access
+- **Next.js API Routes** are authoritative for every mutation (create/join/start/bet/play/leave)
+- **Socket.IO is push-only**: it broadcasts committed, versioned, per-player projected state and presence; it accepts no moves
+- **In-process lobby store** (`lib/lobby-store.ts`): per-lobby serialized transitions, monotonic versions, idempotency keys, TTL cleanup
+- **Optional Postgres + Drizzle** for profiles/leaderboard/game-tracking only
+- **Seat tokens** prove which seat a browser owns; hidden cards are never sent to other players
+
+### Persistence
+Live lobby/game state lives **in memory in one Node process** — deliberately.
+That means: exactly **1 Render instance** (scaling out would split lobbies
+across processes), and deploys/restarts/sleep-wake **wipe live games**.
+Abandoned lobbies are reaped by TTL: 2h of inactivity (30min for finished
+or empty lobbies). Finished-game history/profiles survive only in the
+optional Postgres. If live-game persistence or multi-instance ever matters,
+the future options are Postgres/Redis-backed lobby state or a
+Durable-Object-per-lobby rewrite — not a file on disk.
 
 ### Frontend Architecture
 - **React with TypeScript** for type-safe component development
@@ -156,17 +177,16 @@ npm run start
 - **CSS Modules** for scoped styling and responsive design
 - **Custom hooks** for game state management and socket synchronization
 
-### Performance Optimizations
-- **Debounced actions** to prevent duplicate requests
-- **Optimistic UI updates** for immediate visual feedback
-- **Smart polling fallbacks** when socket connections are unreliable
-- **Efficient state synchronization** with version tracking
-- **Background cleanup processes** for inactive lobbies and players
+### Performance / sync
+- **Serialized transitions**: concurrent actions on a lobby apply in order, never overwrite each other
+- **Idempotency keys**: a double-click/retry of the same action applies once; the next legitimate repeat applies normally
+- **Versioned state**: clients ignore stale payloads; GETs support ETag/304 and never mutate
+- **Websocket-first** Socket.IO with polling fallback; REST polling only when disconnected or stale
+- **TTL sweep** reaps abandoned lobbies (2h / 30min finished-or-empty)
 
-### Database Management
-- **Automatic schema migrations** with Drizzle
-- **Connection pooling** and transaction management
-- **Lobby purging system** for cleaning up old games
+### Database Management (optional Postgres)
+- **Schema** via Drizzle (`lib/schema.ts`); profiles/leaderboard/tracking only
+- **Lobby cleanup** is the in-process TTL sweep; an admin `DELETE /api/purge-lobbies` (secret-gated) exists for manual intervention
 - **Health monitoring** with endpoint status checks
 - **Data validation** with Zod schemas
 
@@ -177,15 +197,13 @@ npm run db:generate    # Generate migration files
 npm run db:push       # Apply schema changes
 npm run db:studio     # Open database GUI
 
-# Maintenance
-npm run purge-lobbies      # Clean up old lobbies
-npm run purge-lobbies:dry  # Preview cleanup without changes
+# Tests (engine + lobby store, node:test, no DB needed)
+npm test
 
 # Development
 npm run dev           # Start development server
 npm run build         # Build for production
 npm run start         # Start production server
-npm run lint          # Run ESLint checks
 ```
 
 ---
@@ -227,9 +245,8 @@ The game supports **English** and **Portuguese** with:
 - **Socket.IO** – Real-time bidirectional communication
 
 ### Database & Storage
-- **SQLite** – Lightweight, persistent database
-- **Drizzle ORM** – Type-safe database operations
-- **File-based storage** for development and production
+- **In-memory lobby store** – live games, single process (see Persistence)
+- **Postgres + Drizzle ORM** – optional profiles/leaderboard/history
 
 ### Development Tools
 - **ESLint** – Code linting and formatting
@@ -244,7 +261,7 @@ The game supports **English** and **Portuguese** with:
 - **Player Lives**: 3, 5, or 7 lives per player
 - **Starting Mode**: Begin with 1 card (índio) or maximum cards
 - **Player Limit**: 2-10 players per game
-- **Room Codes**: 4-character alphanumeric codes for easy joining
+- **Room Codes**: 6-character alphanumeric codes for easy joining
 
 ### Game Variants
 - **Wave Pattern**: Cards increase to max, then decrease (traditional)

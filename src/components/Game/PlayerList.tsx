@@ -40,15 +40,11 @@ export const PlayerList: React.FC<PlayerListProps> = ({
     return language === 'pt' ? <span style={{fontSize: '1.5em'}}>🦶</span> : <span style={{fontSize: '1.5em'}}>🎲</span>;
   };
 
-  // Helper function to check if a player is inactive
-  const isPlayerInactive = (id: number): boolean => {
-    // Only mark players as inactive if they have been detected as inactive by the server
-    // and they are not just waiting for their turn
-    return !!(inactivePlayers?.includes(id) && 
-      // Don't show inactive during betting/playing phase for the players in the queue
-      !((gameState === 'apostas' || gameState === 'jogando') && 
-        ordemJogada?.includes(id)));
-  };
+  // Offline = seat has no live authenticated socket (Phase 3 presence).
+  // Dim in every phase, including betting/playing: a disconnected
+  // player whose turn it is is exactly who the table needs to see.
+  const isPlayerInactive = (id: number): boolean =>
+    !!inactivePlayers?.includes(id);
   
   // Helper function to check if player is waiting for their turn
   const isPlayerWaiting = (id: number): boolean => {
@@ -74,7 +70,7 @@ export const PlayerList: React.FC<PlayerListProps> = ({
             <div className={styles.playerName}>
               {playerNames[id]}
               {dealer === id && <span className={styles.dealerLabel}> {getDealerEmoji()}</span>}
-              {isPlayerInactive(id) && <span className={styles.inactiveLabel}> ⚠️ {t('inactive')}</span>}
+              {isPlayerInactive(id) && <span className={styles.inactiveLabel}> ⚠️ {t('offline')}</span>}
             </div>
             <div className={styles.playerStats}>
               <div className={styles.playerLives}>

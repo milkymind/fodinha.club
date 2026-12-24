@@ -1,8 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getLeaderboard, getWinPercentageLeaderboard, calculatePlayerMetrics } from '../../lib/metricsCalculation';
-import { db } from '../../lib/db';
-import { playerStats, profiles } from '../../lib/schema';
-import { eq, and, sql, desc } from 'drizzle-orm';
+import { db, dbEnabled } from '../../lib/db';
+import { profiles } from '../../lib/schema';
+import { and, count, gt, ne, notLike } from 'drizzle-orm';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
@@ -10,6 +10,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
+    if (!dbEnabled) {
+      // DB-optional (Phase 3): clean unavailable state, not an error.
+      return res.status(200).json({ status: 'unavailable', error: 'Leaderboard database not configured', leaderboard: null });
+    }
     const { 
       metric = 'winPercentage', 
       limit = '10',
@@ -50,8 +54,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const authenticatedUsers = await db.select({ userId: profiles.userId })
         .from(profiles)
         .where(and(
-          sql`${profiles.userId} NOT LIKE 'guest_%'`,
-          sql`${profiles.userId} != 'anonymous'`
+          notLike(profiles.userId, 'guest_%'),
+          ne(profiles.userId, 'anonymous')
         ));
 
       for (const user of authenticatedUsers) {
@@ -75,12 +79,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     // Get additional statistics for comprehensive view
-    const totalPlayers = await db.select({ count: sql`count(*)` })
+    const totalPlayers = await db.select({ count: count() })
       .from(profiles)
       .where(and(
-        sql`${profiles.userId} NOT LIKE 'guest_%'`,
-        sql`${profiles.userId} != 'anonymous'`,
-        sql`${profiles.gamesPlayed} > 0`
+        notLike(profiles.userId, 'guest_%'),
+        ne(profiles.userId, 'anonymous'),
+        gt(profiles.gamesPlayed, 0)
       ));
 
     const metricDescriptions = {
@@ -165,11 +169,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     });
 
   } catch (error) {
-    console.error('Error in live leaderboard API:', error);
+    // Log the cause (pg error code etc.) server-side only; the raw
+    // Drizzle message embeds the SQL text, so never return it.
+    const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
+    console.error('Error in live leaderboard API:', {
+      name: error instanceof Error ? error.name : 'UnknownError',
+      code: (error as { code?: unknown })?.code,
+      causeCode: (cause as { code?: unknown })?.code,
+      causeMessage: cause instanceof Error ? cause.message : undefined,
+    });
     return res.status(500).json({
       status: 'error',
-      error: 'Failed to get leaderboard data',
-      details: error instanceof Error ? error.message : 'Unknown error'
+      error: 'Failed to get leaderboard data'
     });
   }
 } 

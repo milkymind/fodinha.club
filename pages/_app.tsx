@@ -8,6 +8,7 @@ import { GuestProvider } from '../contexts/GuestContext';
 import { ThemeProvider } from '../contexts/ThemeContext';
 import { ScrollProvider } from '../contexts/ScrollContext';
 import { ClerkProvider } from '@clerk/nextjs';
+import { clerkEnabled, clerkPublishableKey } from '../lib/clerk-config';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 
 export default function App({ Component, pageProps }: AppProps) {
@@ -31,14 +32,19 @@ export default function App({ Component, pageProps }: AppProps) {
           path: '/api/socket',
           addTrailingSlash: false,
           reconnection: true,
-          reconnectionAttempts: 3, // Reduced attempts to prevent spam
-          reconnectionDelay: 2000, // Start with 2 second delay
+          reconnectionAttempts: Infinity, // keep retrying; rejoin restores state
+          reconnectionDelay: 1000,
           reconnectionDelayMax: 10000, // Max 10 seconds between attempts
           timeout: 20000, // 20 second timeout - reduced for faster failure detection
-          transports: ['polling', 'websocket'], // Match server: polling first to avoid upgrade issues
+          // Polling first, then upgrade: direct websocket-first connect
+          // fails against Next's upgrade handling (500 on the upgrade
+          // request, verified locally), so ws-first clients ate a
+          // connect_error + reconnect delay before falling back to
+          // polling — seconds of lobby-phase lag. Polling handshake
+          // connects in ~15ms and pushes ride the pending long-poll.
+          transports: ['polling', 'websocket'],
           forceNew: false, // Don't force new connections - reuse existing ones
           autoConnect: true, // Auto connect on instantiation
-          upgrade: false, // Disable transport upgrades to prevent binding errors
           // Add randomization to prevent thundering herd
           randomizationFactor: 0.3,
           // Remove connection state recovery to match server config
@@ -63,20 +69,20 @@ export default function App({ Component, pageProps }: AppProps) {
           setSocketConnected(false);
         });
         
-        socketConnection.on('reconnect', (attemptNumber) => {
+        socketConnection.io.on('reconnect', (attemptNumber) => {
           console.log(`Socket reconnected after ${attemptNumber} attempts`);
           setSocketConnected(true);
         });
         
-        socketConnection.on('reconnect_attempt', (attemptNumber) => {
+        socketConnection.io.on('reconnect_attempt', (attemptNumber) => {
           console.log(`Socket reconnect attempt #${attemptNumber}`);
         });
         
-        socketConnection.on('reconnect_error', (error) => {
+        socketConnection.io.on('reconnect_error', (error) => {
           console.error('Socket reconnection error:', error);
         });
         
-        socketConnection.on('reconnect_failed', () => {
+        socketConnection.io.on('reconnect_failed', () => {
           console.error('Socket reconnection failed after all attempts');
           setSocketConnected(false);
         });
@@ -112,75 +118,30 @@ export default function App({ Component, pageProps }: AppProps) {
     };
   }, [socket]);
 
-  const clerkPublishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
-
-  // Show error message if Clerk keys are not configured
-  if (!clerkPublishableKey) {
-    return (
-      <div style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        minHeight: '100vh',
-        padding: '2rem',
-        textAlign: 'center',
-        backgroundColor: '#0a0a0a',
-        color: 'white'
-      }}>
-        <h1 style={{ color: '#ff6b6b', marginBottom: '1rem' }}>⚠️ Configuration Error</h1>
-        <p style={{ color: '#ccc', marginBottom: '1rem' }}>
-          Clerk authentication is not configured properly.
-        </p>
-        <div style={{ 
-          backgroundColor: '#1a1a1a', 
-          padding: '1rem', 
-          borderRadius: '8px',
-          textAlign: 'left',
-          fontSize: '0.9rem',
-          marginBottom: '1rem'
-        }}>
-          <p style={{ color: '#ffd93d', marginBottom: '0.5rem' }}>To fix this:</p>
-          <ol style={{ color: '#ccc', paddingLeft: '1.5rem' }}>
-            <li>Create a <code style={{ color: '#4ecdc4' }}>.env.local</code> file in your project root</li>
-            <li>Add your Clerk API keys:</li>
-          </ol>
-          <pre style={{ 
-            backgroundColor: '#2a2a2a', 
-            color: '#4ecdc4', 
-            padding: '0.5rem',
-            borderRadius: '4px',
-            marginTop: '0.5rem',
-            fontSize: '0.8rem'
-          }}>
-{`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
-CLERK_SECRET_KEY=sk_test_...`}
-          </pre>
-        </div>
-        <p style={{ color: '#ccc', fontSize: '0.9rem' }}>
-          Get your keys from <a href="https://dashboard.clerk.com" style={{ color: '#4f46e5' }}>Clerk Dashboard</a>
-        </p>
-      </div>
-    );
-  }
+  // Clerk optional (Phase 3): with no publishable key the app boots
+  // guest-only — no ClerkProvider, and every Clerk-hook component is
+  // gated on clerkEnabled so nothing throws outside the provider.
+  const tree = (
+    <ThemeProvider>
+      <GuestProvider>
+        <LanguageProvider>
+          <SocketContext.Provider value={socket}>
+            <ScrollProvider>
+              <Component {...pageProps} />
+            </ScrollProvider>
+          </SocketContext.Provider>
+        </LanguageProvider>
+      </GuestProvider>
+    </ThemeProvider>
+  );
 
   return (
     <ErrorBoundary>
-      <ClerkProvider 
-        publishableKey={clerkPublishableKey}
-      >
-        <ThemeProvider>
-          <GuestProvider>
-            <LanguageProvider>
-              <SocketContext.Provider value={socket}>
-                <ScrollProvider>
-                  <Component {...pageProps} />
-                </ScrollProvider>
-              </SocketContext.Provider>
-            </LanguageProvider>
-          </GuestProvider>
-        </ThemeProvider>
-      </ClerkProvider>
+      {clerkEnabled ? (
+        <ClerkProvider publishableKey={clerkPublishableKey}>{tree}</ClerkProvider>
+      ) : (
+        tree
+      )}
     </ErrorBoundary>
   );
 } 

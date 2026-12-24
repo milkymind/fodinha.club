@@ -9,9 +9,30 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 10000
+      # Next 16 / Clerk 7 require Node >= 20.9; pin the major we test on.
+      - key: NODE_VERSION
+        value: "24"
+      # Secrets live in the Dashboard-managed environment group "Original"
+      # (CLERK_SECRET_KEY, DATABASE_URL, DISCORD_BUG_WEBHOOK_URL,
+      # DISCORD_PUSH_WEBHOOK_URL). Dashboard env groups are copied into PR
+      # preview environments; `sync: false` placeholder vars are NOT, which
+      # is why the PR-16 preview never received the Neon DATABASE_URL.
+      # DATABASE_URL = pooled Neon Postgres (see docs/DATABASE.md) for
+      # profiles/leaderboard/tracking; gameplay runs without it.
+      - fromGroup: Original
+      # Clerk auth: optional for guest play (guest-only boot without keys);
+      # required for signed-in profiles/leaderboard saving.
+      # NOTE: sync:false vars below do not reach PR previews; move them into
+      # the "Original" group if a preview ever needs them.
+      - key: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+        sync: false
+      # Optional: enables admin DELETE /api/purge-lobbies when set
+      - key: PURGE_SECRET
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
     autoDeploy: true
+    # Lobby state is in-memory in this process: exactly 1 instance.
     scaling:
       minInstances: 1
-      maxInstances: 1 
+      maxInstances: 1

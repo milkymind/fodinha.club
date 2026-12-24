@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getAuth } from '@clerk/nextjs/server';
+import { dbEnabled } from '../../lib/db';
+import { safeClerkUserId, clerkServerEnabled } from '../../lib/clerk-server';
 import { getActiveGamesForUser } from '../../lib/gameTracking';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -8,7 +9,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
-    const { userId: clerkUserId } = getAuth(req);
+    if (!dbEnabled) {
+      return res.status(503).json({ status: 'error', error: 'Game tracking database not configured' });
+    }
+    if (!clerkServerEnabled) {
+      return res.status(503).json({ status: 'error', error: 'Authentication is not configured on this server' });
+    }
+    const clerkUserId = safeClerkUserId(req);
 
     // Only authenticated users can check their active games
     if (!clerkUserId) {
