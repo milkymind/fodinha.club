@@ -55,7 +55,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (!outcome.duplicate) {
       const betResult = outcome.result!;
       // Emit before DB tracking (see play-card): awaiting sequential
-      // Supabase queries here delayed opponents' screens by seconds.
+      // DB queries here delayed opponents' screens by seconds.
       const io = (res.socket as any)?.server?.io;
       emitProjectedState(io, gameId as string, outcome.snapshot.lobby.gameState, outcome.version, {
         source: 'make-bet', playerId: player_id, immediate: true,

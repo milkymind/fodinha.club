@@ -35,22 +35,24 @@ Required:
 
 | Var | Purpose |
 |---|---|
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk auth (the app hard-blocks without it, even for guests) |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk auth (optional: guest-only boot without keys; required for signed-in profiles/leaderboard saving) |
 | `CLERK_SECRET_KEY` | Clerk server auth |
 
 Optional — gameplay works without all of these:
 
 | Var | Purpose |
 |---|---|
-| `DATABASE_URL` | Postgres (Supabase) for profiles/leaderboard/game-tracking only. Unset = those features return 503 / tracking is skipped; games still run. |
+| `DATABASE_URL` | Owned Postgres (Neon free tier planned; docs/DATABASE.md) for profiles/leaderboard/game-tracking only. Unset = those features return 503 / tracking is skipped; games still run. |
 | `PURGE_SECRET` | Enables the admin `DELETE /api/purge-lobbies` endpoint (header must match). Unset = endpoint disabled. |
 | `DISCORD_BUG_WEBHOOK_URL` | Bug-report modal → Discord |
 | `DISCORD_PUSH_WEBHOOK_URL` + `GITHUB_WEBHOOK_SECRET` | GitHub push webhook → Discord |
 
-Supabase is used **only as hosted Postgres** via `DATABASE_URL`
-(Drizzle + postgres-js). No Supabase Auth/Storage/Realtime, no anon key.
-Any Postgres works (Neon, Render Postgres, local) — just change the URL.
-Schema: `lib/schema.ts`; migrations via `npm run db:push` (drizzle-kit).
+The database is **plain hosted Postgres** via `DATABASE_URL`
+(Drizzle + postgres-js) — no provider Auth/Storage/Realtime, no anon key.
+Any Postgres works (Neon, local, …) — just change the URL; Neon pooled
+(`-pooler`) endpoints are auto-detected and get `prepare: false` for
+PgBouncer. Schema: `lib/schema.ts`; bootstrap/cutover runbook:
+`docs/DATABASE.md` (migrations via `npm run db:migrate`).
 
 ## Local run
 
@@ -62,4 +64,4 @@ npm run build && npm run start
 
 With only the two Clerk keys set, guest games work fully; leaderboard
 and profiles stay off until `DATABASE_URL` points at a Postgres with
-the schema pushed.
+the schema migrated.

@@ -18,7 +18,7 @@ services:
         sync: false
       - key: CLERK_SECRET_KEY
         sync: false
-      # Optional: Postgres (Supabase) for profiles/leaderboard/tracking.
+      # Optional: Postgres (Neon; see docs/DATABASE.md) for profiles/leaderboard/tracking.
       # Gameplay runs without it; those features return 503.
       - key: DATABASE_URL
         sync: false

@@ -38,7 +38,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     emitProjectedLobby(io, gameId, outcome.snapshot.lobby, outcome.version);
 
     // Fire-and-forget tracking (see play-card): never block emit/response
-    // on Supabase latency.
+    // on DB latency.
     void (async () => {
       try {
         const clerkUserId = safeClerkUserId(req);

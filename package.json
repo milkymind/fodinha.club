@@ -12,7 +12,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
-    "test": "node --test lib/game/engine.test.ts lib/lobby-store.test.ts lib/presence.test.ts"
+    "test": "node --test lib/game/engine.test.ts lib/lobby-store.test.ts lib/presence.test.ts lib/db-url.test.ts"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.15.3",

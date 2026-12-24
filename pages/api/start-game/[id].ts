@@ -64,7 +64,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     if (!outcome.duplicate) {
       const meta = outcome.result!;
-      // Emit BEFORE tracking: awaiting Supabase here kept guests on the
+      // Emit BEFORE tracking: awaiting DB tracking here kept guests on the
       // lobby screen for seconds after the host entered the game
       // (playtest round 2 — same bug class as play-card/bet).
       const io = (res.socket as any)?.server?.io;

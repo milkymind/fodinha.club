@@ -1,4 +1,4 @@
-// Postgres (Supabase) is OPTIONAL infrastructure: it only backs
+// Postgres (Neon or any provider — see docs/DATABASE.md) is OPTIONAL: it only backs
 // profiles / leaderboard / game-tracking. Gameplay state lives in the
 // in-memory lobby store and must never hard-depend on this database.
 //
@@ -12,6 +12,7 @@
 import { drizzle, PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
+import { isPooledDatabaseUrl } from './db-url';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -28,7 +29,17 @@ function disabledDb(): PostgresJsDatabase<typeof schema> {
 }
 
 export const db: PostgresJsDatabase<typeof schema> = databaseUrl
-  ? drizzle(postgres(databaseUrl, { connect_timeout: 5, idle_timeout: 20, max: 5 }), { schema })
+  ? drizzle(
+      postgres(databaseUrl, {
+        connect_timeout: 5,
+        idle_timeout: 20,
+        max: 5,
+        // PgBouncer transaction pooling (Neon -pooler endpoint) cannot
+        // do prepared statements; direct connections keep them.
+        ...(isPooledDatabaseUrl(databaseUrl) ? { prepare: false } : {}),
+      }),
+      { schema }
+    )
   : disabledDb();
 
 export { schema };

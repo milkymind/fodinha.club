@@ -41,7 +41,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     const gameId = created.lobby.gameId;
 
-    // Fire-and-forget: awaiting Supabase here delayed lobby creation
+    // Fire-and-forget: awaiting DB tracking here delayed lobby creation
     // (and, in play/bet routes, opponents' screens) by seconds.
     void (async () => {
       try {

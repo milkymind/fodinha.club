@@ -69,7 +69,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (!outcome.duplicate) {
       const { played, pre } = outcome.result!;
       // Emit BEFORE any DB tracking: tracking is several sequential
-      // Supabase queries and awaiting it here delayed the opponent's
+      // DB queries and awaiting it here delayed the opponent's
       // screen by 5-10s in playtest. Gameplay state is already
       // committed; tracking is best-effort and runs fire-and-forget.
       const io = (res.socket as any)?.server?.io;

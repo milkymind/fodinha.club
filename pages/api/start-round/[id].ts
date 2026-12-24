@@ -53,7 +53,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     const gameState = outcome.snapshot.lobby.gameState;
     if (!outcome.duplicate) {
-      // Emit before DB tracking (see play-card): awaiting Supabase here
+      // Emit before DB tracking (see play-card): awaiting DB tracking here
       // delayed the new hand appearing on opponents' screens.
       const io = (res.socket as any)?.server?.io;
       emitProjectedState(io, gameId, gameState, outcome.version);
