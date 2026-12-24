@@ -28,7 +28,7 @@ function disabledDb(): PostgresJsDatabase<typeof schema> {
 }
 
 export const db: PostgresJsDatabase<typeof schema> = databaseUrl
-  ? drizzle(postgres(databaseUrl), { schema })
+  ? drizzle(postgres(databaseUrl, { connect_timeout: 5, idle_timeout: 20, max: 5 }), { schema })
   : disabledDb();
 
 export { schema };

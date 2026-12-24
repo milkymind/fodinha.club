@@ -54,26 +54,30 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     if (!outcome.duplicate) {
       const betResult = outcome.result!;
-      try {
-        const handId = await getCurrentHandId(gameId as string);
-        const userId = await getUserIdFromGame(gameId as string, player_id);
-        if (handId && userId) {
-          await recordPlayerBet({
-            gameId: gameId as string, handId, playerId: player_id, userId,
-            betValue: bet, isLastToBet: betResult.isLastToBet,
-            livesBeforeBet: betResult.livesBeforeBet,
-          });
-        }
-        if (betResult.allBet && handId) {
-          await updateHandTotalBets(handId, betResult.somaPalpites);
-        }
-      } catch (error) {
-        console.error('Failed to track bet in metrics database:', error);
-      }
+      // Emit before DB tracking (see play-card): awaiting sequential
+      // Supabase queries here delayed opponents' screens by seconds.
       const io = (res.socket as any)?.server?.io;
       emitProjectedState(io, gameId as string, outcome.snapshot.lobby.gameState, outcome.version, {
         source: 'make-bet', playerId: player_id, immediate: true,
       });
+      void (async () => {
+        try {
+          const handId = await getCurrentHandId(gameId as string);
+          const userId = await getUserIdFromGame(gameId as string, player_id);
+          if (handId && userId) {
+            await recordPlayerBet({
+              gameId: gameId as string, handId, playerId: player_id, userId,
+              betValue: bet, isLastToBet: betResult.isLastToBet,
+              livesBeforeBet: betResult.livesBeforeBet,
+            });
+          }
+          if (betResult.allBet && handId) {
+            await updateHandTotalBets(handId, betResult.somaPalpites);
+          }
+        } catch (error) {
+          console.error('Failed to track bet in metrics database:', error);
+        }
+      })();
     }
 
     return res.status(200).json({

@@ -56,6 +56,21 @@ interface GameState {
   tie_resolved_by_tiebreaker?: boolean;
   winning_card_played_by?: number;
   cancelled_cards?: [number, string][];
+  // Snapshot of the last resolved trick (server-preserved across the
+  // round advance) so the result reveal survives delivery lag.
+  last_trick?: {
+    mesa: [number, string][];
+    winner: number | null;
+    leader: number;
+    is_tie: boolean;
+    tie_resolved_by_tiebreaker: boolean;
+    winning_card?: string;
+    cancelled_cards: [number, string][];
+    multiplicador: number;
+    round: number;
+    hand: number;
+    resolved_at: number;
+  };
   middle_card_workaround?: { used: boolean; card?: string };
   host_id?: number;
 }
@@ -97,6 +112,12 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
   // store version for this game (equal = idempotent refresh, allowed).
   const lastVersionRef = useRef<{ gameId: string; version: number }>({ gameId: '', version: 0 });
   const gameStateRef = useRef<GameState | null>(null);
+  const etagRef = useRef<string | null>(null);
+  // Result reveal: when a last_trick snapshot first appears, keep its
+  // cards + banner on screen for a minimum display time even if the
+  // server has already advanced to the next trick (mesa cleared).
+  const [revealVisible, setRevealVisible] = useState<boolean>(false);
+  const revealKeyRef = useRef<string>('');
   const syncInProgressRef = useRef<boolean>(false);
   const applyGameState = (state: any, version?: number): boolean => {
     if (!state) return false;
@@ -115,7 +136,22 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
   useEffect(() => {
     lastVersionRef.current = { gameId, version: 0 };
     gameStateRef.current = null;
+    etagRef.current = null;
+    revealKeyRef.current = '';
+    setRevealVisible(false);
   }, [gameId]);
+
+  const lastTrick = gameState?.last_trick;
+  const lastTrickKey = lastTrick
+    ? `${lastTrick.hand}:${lastTrick.round}:${lastTrick.resolved_at}`
+    : '';
+  useEffect(() => {
+    if (!lastTrickKey || revealKeyRef.current === lastTrickKey) return;
+    revealKeyRef.current = lastTrickKey;
+    setRevealVisible(true);
+    const timer = setTimeout(() => setRevealVisible(false), 3200);
+    return () => clearTimeout(timer);
+  }, [lastTrickKey]);
   
   // Card sorting state
   const [isCardsSorted, setIsCardsSorted] = useState<boolean>(false);
@@ -361,8 +397,16 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
     if (syncInProgressRef.current) return;
     try {
       syncInProgressRef.current = true;
-      const response = await fetch(`/api/game-state/${gameId}`, { headers: seatHeaders(gameId) });
-      if (response.ok) {
+      const response = await fetch(`/api/game-state/${gameId}`, {
+        headers: {
+          ...seatHeaders(gameId),
+          ...(etagRef.current ? { 'If-None-Match': etagRef.current } : {}),
+        },
+      });
+      if (response.status === 304) {
+        setLastSocketActivity(Date.now());
+      } else if (response.ok) {
+        etagRef.current = response.headers.get('ETag');
         const data = await response.json();
         if (data.game_state && applyGameState(data.game_state, data.version)) {
           updateGameStatus(data.game_state);
@@ -379,21 +423,25 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
   };
   const fetchInitialGameState = fetchGameState;
 
-  // Fallback polling only: socket push is primary. Check every 5s, fetch
-  // only when the socket is disconnected or no push arrived for >20s.
-  // (Round advance is a server timer + push; no client polling drives it.)
+  // Fallback polling: socket push is primary, but playtest showed a
+  // connected-but-stale client could sit 5-10s behind. While a hand is
+  // active and the tab is visible, poll every 2s — unchanged state is a
+  // cheap ETag 304, and a missed push self-heals within ~2s instead of
+  // waiting for a 20s staleness threshold. ~0.5 req/s/player on Render
+  // free tier is fine at friends scale.
   useEffect(() => {
     if (!gameId || !playerId) return;
     const interval = setInterval(() => {
-      const disconnected = !socket?.connected;
-      const stale = Date.now() - lastSocketActivity > 20000;
-      if (disconnected || stale) {
-        fetchGameState().then(() => setLastSocketActivity(Date.now()));
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const estado = gameStateRef.current?.estado;
+      const active = estado === 'apostas' || estado === 'jogando' || estado === 'round_over';
+      if (active || !socket?.connected) {
+        fetchGameState();
       }
-    }, 5000);
+    }, 2000);
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [socket, gameId, playerId, lastSocketActivity]);
+  }, [socket, gameId, playerId]);
 
   // Manual recovery check: apply the server snapshot if we are behind.
   const checkStateSynchronization = async () => {
@@ -783,6 +831,28 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
     );
   }
 
+  // Result reveal: if the server already advanced (mesa cleared) but we
+  // have not yet shown the last trick for its minimum display time,
+  // render the preserved snapshot + result banner instead of an empty
+  // table. Once the next trick's first card lands, mesa is non-empty
+  // and this no longer applies.
+  const showingReveal =
+    revealVisible && !!lastTrick && (!gameState.mesa || gameState.mesa.length === 0) &&
+    gameState.estado === 'jogando';
+  const displayMesa = showingReveal ? lastTrick!.mesa : gameState.mesa;
+  const displayCancelled = showingReveal ? lastTrick!.cancelled_cards : gameState.cancelled_cards;
+  const displayWinningBy = showingReveal
+    ? (lastTrick!.winner ?? undefined)
+    : gameState.winning_card_played_by;
+  const revealMessage = showingReveal
+    ? lastTrick!.is_tie
+      ? t('round_tied_next_worth_more', { multiplier: lastTrick!.multiplicador })
+      : t('round_winner_next_round', {
+          name: gameState.player_names[lastTrick!.winner as number] ||
+            `Player ${lastTrick!.winner}`,
+        })
+    : null;
+
   return (
     <div className={styles.gameContainer}>
       <div className={styles.header}>
@@ -843,7 +913,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       <GameBoard 
         cartaMeio={gameState?.carta_meio}
         manilha={gameState?.manilha}
-        mesa={gameState?.mesa}
+        mesa={displayMesa}
         playerNames={gameState?.player_names || {}}
         playerId={playerId}
         gameState={gameState?.estado || ''}
@@ -851,17 +921,21 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
         allHands={gameState?.maos}
         players={gameState?.players || []}
         lastPlayedCard={lastPlayedCard}
-        winningCardPlayedBy={gameState?.winning_card_played_by}
+        winningCardPlayedBy={displayWinningBy}
         currentRound={gameState?.current_round}
         totalCards={gameState?.cartas}
-        cancelledCards={gameState?.cancelled_cards}
+        cancelledCards={displayCancelled}
         tieResolvedByTiebreaker={gameState?.tie_resolved_by_tiebreaker}
       />
 
       {/* Consolidated notification area - prevent overlapping notifications */}
-      {(gameStatusKey || roundEndMessage) && (
+      {(revealMessage || gameStatusKey || roundEndMessage) && (
         <div className={styles.notificationArea}>
-          {gameStatusKey && (
+          {revealMessage ? (
+            <div className={`${styles.gameStatus} ${styles.nextHandNotification}`}>
+              <p>{revealMessage}</p>
+            </div>
+          ) : gameStatusKey && (
             <div className={`${styles.gameStatus} ${getNotificationClass()}`}>
               <p>{t(gameStatusKey, gameStatusParams)}</p>
             </div>

@@ -34,16 +34,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     );
     const { playerId, seatToken } = outcome.result!;
 
-    try {
-      const { userId: clerkUserId } = getAuth(req);
-      const joiningUserId = clerkUserId || `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-      await addPlayerToGame(gameId, joiningUserId, playerId, player_name);
-    } catch (error) {
-      console.error('Failed to add player to game tracking:', error);
-    }
-
     const io = (res.socket as any)?.server?.io;
     emitProjectedLobby(io, gameId, outcome.snapshot.lobby, outcome.version);
+
+    // Fire-and-forget tracking (see play-card): never block emit/response
+    // on Supabase latency.
+    void (async () => {
+      try {
+        const { userId: clerkUserId } = getAuth(req);
+        const joiningUserId = clerkUserId || `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+        await addPlayerToGame(gameId, joiningUserId, playerId, player_name);
+      } catch (error) {
+        console.error('Failed to add player to game tracking:', error);
+      }
+    })();
 
     return res.status(200).json({
       status: 'success',

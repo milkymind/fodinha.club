@@ -43,12 +43,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     const gameId = created.lobby.gameId;
 
-    try {
-      await createGameRecord({ gameId, hostUserId, maxPlayers: 10, initialLives: lives, startFrom: startFromSetting });
-      await addPlayerToGame(gameId, hostUserId, 1, player_name);
-    } catch (error) {
-      console.error('Failed to create game tracking record:', error);
-    }
+    // Fire-and-forget: awaiting Supabase here delayed lobby creation
+    // (and, in play/bet routes, opponents' screens) by seconds.
+    void (async () => {
+      try {
+        await createGameRecord({ gameId, hostUserId, maxPlayers: 10, initialLives: lives, startFrom: startFromSetting });
+        await addPlayerToGame(gameId, hostUserId, 1, player_name);
+      } catch (error) {
+        console.error('Failed to create game tracking record:', error);
+      }
+    })();
 
     return res.status(200).json({
       status: 'success',

@@ -48,7 +48,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         // Belt-and-braces: the round-advance timer is the primary path,
         // but attempting the advance here too cannot double-advance —
         // it runs serialized on the draft and the engine guard
-        // (estado==='round_over' && >=1500ms elapsed) makes it idempotent.
+        // (estado==='round_over' && dwell elapsed) makes it idempotent.
         // It covers a timer lost to e.g. an io-less schedule. If the play
         // then fails validation the draft (incl. the advance) is discarded
         // and the pending timer/next play retries it.
@@ -68,7 +68,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const gameState = outcome.snapshot.lobby.gameState as GameState;
     if (!outcome.duplicate) {
       const { played, pre } = outcome.result!;
-      // DB tracking after commit only, never on a duplicate retry.
+      // Emit BEFORE any DB tracking: tracking is several sequential
+      // Supabase queries and awaiting it here delayed the opponent's
+      // screen by 5-10s in playtest. Gameplay state is already
+      // committed; tracking is best-effort and runs fire-and-forget.
+      const io = (res.socket as any)?.server?.io;
+      emitProjectedState(io, gameId as string, gameState, outcome.version);
+      if (gameState.estado === 'round_over') {
+        scheduleRoundAdvance(io, gameId as string);
+      }
+      void (async () => {
       try {
         const handId = await getCurrentHandId(gameId as string);
         let roundId = handId ? await getCurrentRoundId(handId) : null;
@@ -113,12 +122,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       } catch (error) {
         console.error('Error tracking card play:', error);
       }
-
-      const io = (res.socket as any)?.server?.io;
-      emitProjectedState(io, gameId as string, gameState, outcome.version);
-      if (gameState.estado === 'round_over') {
-        scheduleRoundAdvance(io, gameId as string);
-      }
+      })();
     }
 
     return res.status(200).json({

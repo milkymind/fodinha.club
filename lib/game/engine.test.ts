@@ -244,22 +244,22 @@ test('multiplier: tie, tie, win collects pot of 3; elimination ends game', () =>
   assert.equal(r.ok && r.isTie, true);
   assert.equal(state.multiplicador, 2);
   assert.equal(state.estado, 'round_over');
-  assert.equal(advanceRoundOver(state, t0 + 1000), false); // delay not elapsed
-  assert.equal(advanceRoundOver(state, t0 + 2000), true);
+  assert.equal(advanceRoundOver(state, t0 + 3199), false); // reveal dwell not elapsed
+  assert.equal(advanceRoundOver(state, t0 + 3200), true);
   assert.deepEqual(state.ordem_jogada, [2, 1]);
   assert.equal(state.current_round, 2);
 
   // Trick 2: 6s cancel -> tie, pot 3, last player (1) leads final trick.
-  applyPlay(state, 2, 0, t0 + 2000);
-  r = applyPlay(state, 1, 0, t0 + 2000);
+  applyPlay(state, 2, 0, t0 + 3200);
+  r = applyPlay(state, 1, 0, t0 + 3200);
   assert.equal(r.ok && r.isTie, true);
   assert.equal(state.multiplicador, 3);
-  assert.equal(advanceRoundOver(state, t0 + 4000), true);
+  assert.equal(advanceRoundOver(state, t0 + 6400), true);
   assert.deepEqual(state.ordem_jogada, [1, 2]);
 
   // Final trick: 7 beats 4 -> player 2 collects the whole pot of 3.
-  applyPlay(state, 1, 0, t0 + 4000);
-  r = applyPlay(state, 2, 0, t0 + 4000);
+  applyPlay(state, 1, 0, t0 + 6400);
+  r = applyPlay(state, 2, 0, t0 + 6400);
   assert.equal(r.ok && r.winner, 2);
   assert.equal(state.vitorias[2], 3);
   assert.equal(state.vitorias[1], 0);
@@ -315,4 +315,59 @@ test('createInitialGameState: startFrom max deals max cards, betting open', () =
   }
   assert.equal(state.ordem_jogada[0], state.first_player);
   assert.equal(state.current_player_idx, 0);
+});
+
+
+test('last_trick snapshot: survives advance, clears on next first card', () => {
+  const state = baseState({
+    players: [1, 2],
+    player_names: { 1: 'A', 2: 'B' },
+    vidas: { 1: 3, 2: 3 },
+    maos: { 1: ['Q♠', '4♦'], 2: ['5♣', '7♦'] },
+    palpites: { 1: 1, 2: 1 },
+    ordem_jogada: [2, 1],
+    vitorias: { 1: 0, 2: 0 },
+    dealer: 1,
+    first_player: 2,
+  });
+  const t0 = 2_000_000;
+  applyPlay(state, 2, 0, t0); // 5♣
+  assert.equal(state.last_trick, undefined);
+  const r = applyPlay(state, 1, 0, t0); // Q♠ wins the trick
+  assert.equal(r.ok && r.winner, 1);
+  assert.equal(state.estado, 'round_over');
+  assert.deepEqual((state.last_trick as any)?.mesa, [[2, '5♣'], [1, 'Q♠']]);
+  assert.equal((state.last_trick as any)?.winner, 1);
+  assert.equal((state.last_trick as any)?.is_tie, false);
+  assert.equal((state.last_trick as any)?.resolved_at, t0);
+  // Dwell: no advance before 3.2s, advance at 3.2s, snapshot preserved
+  // even though mesa is cleared (late client still sees the result).
+  assert.equal(advanceRoundOver(state, t0 + 3000), false);
+  assert.equal(advanceRoundOver(state, t0 + 3200), true);
+  assert.deepEqual(state.mesa, []);
+  assert.deepEqual((state.last_trick as any)?.mesa, [[2, '5♣'], [1, 'Q♠']]);
+  // First card of the next trick clears the snapshot.
+  applyPlay(state, 1, 0, t0 + 3300);
+  assert.equal(state.last_trick, undefined);
+});
+
+test('last_trick snapshot: tie records null winner and next pot', () => {
+  const state = baseState({
+    players: [1, 2],
+    player_names: { 1: 'A', 2: 'B' },
+    vidas: { 1: 3, 2: 3 },
+    maos: { 1: ['5♣', '4♦'], 2: ['5♥', '7♦'] },
+    palpites: { 1: 0, 2: 0 },
+    ordem_jogada: [1, 2],
+    vitorias: { 1: 0, 2: 0 },
+    dealer: 2,
+    first_player: 1,
+  });
+  const t0 = 3_000_000;
+  applyPlay(state, 1, 0, t0);
+  applyPlay(state, 2, 0, t0);
+  assert.equal((state.last_trick as any)?.is_tie, true);
+  assert.equal((state.last_trick as any)?.winner, null);
+  assert.equal((state.last_trick as any)?.multiplicador, 2);
+  assert.equal((state.last_trick as any)?.cancelled_cards.length, 2);
 });

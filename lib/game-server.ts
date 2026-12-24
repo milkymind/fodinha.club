@@ -4,7 +4,7 @@
 import crypto from 'crypto';
 import type { NextApiRequest } from 'next';
 import { lobbyStore, StoreError } from './lobby-store';
-import { advanceRoundOver } from './game/engine';
+import { advanceRoundOver, ROUND_OVER_DWELL_MS } from './game/engine';
 
 export interface LobbyPlayer {
   id: number;
@@ -195,11 +195,13 @@ export function idempotencyKeyFromRequest(req: NextApiRequest): string | null {
 
 // Round advance is a server-side timer, not a side effect of polling:
 // when a play commits into round_over, schedule the serialized
-// advanceRoundOver transition ~1600ms out (engine requires >=1500ms).
+// advanceRoundOver transition just past the engine's result-reveal
+// dwell (ROUND_OVER_DWELL_MS, 3.2s) so every player sees the final
+// cards + winner banner before the mesa clears.
 // commit:false when the engine guard says "not yet / no longer
 // round_over", so a stale timer never bumps the version or double-advances.
 // No-ops if the lobby was deleted or returned to lobby in the meantime.
-export function scheduleRoundAdvance(io: any, gameId: string, delayMs = 1600): void {
+export function scheduleRoundAdvance(io: any, gameId: string, delayMs = ROUND_OVER_DWELL_MS + 100): void {
   const timer = setTimeout(async () => {
     try {
       const outcome = await lobbyStore.transition(
@@ -218,7 +220,7 @@ export function scheduleRoundAdvance(io: any, gameId: string, delayMs = 1600): v
           source: 'round-advance',
         });
       } else if (outcome.snapshot.lobby.gameState?.estado === 'round_over') {
-        // Fired a hair early (engine 1500ms guard): retry shortly. Only
+        // Fired a hair early (engine dwell guard): retry shortly. Only
         // reachable while more tricks remain; hand-complete never rests
         // in round_over.
         scheduleRoundAdvance(io, gameId, 300);

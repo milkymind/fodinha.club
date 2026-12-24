@@ -53,28 +53,32 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     const gameState = outcome.snapshot.lobby.gameState;
     if (!outcome.duplicate) {
-      // Hand-record tracking after commit only (never on a duplicate retry).
-      if (gameState?.estado === 'apostas' && gameState.current_round === 1) {
-        try {
-          const calculatedHandNumber = gameState.cartas;
-          const existingHandId = await getCurrentHandId(gameId);
-          if (!existingHandId && calculatedHandNumber > 1) {
-            await createHandRecord({
-              gameId,
-              handNumber: calculatedHandNumber,
-              cardsPerPlayer: gameState.cartas || 1,
-              dealerPlayerId: gameState.dealer || 1,
-              middleCard: gameState.carta_meio,
-              manilha: gameState.manilha || '',
-              totalBets: 0,
-            });
-          }
-        } catch (error) {
-          console.error('Failed to create hand tracking record:', error);
-        }
-      }
+      // Emit before DB tracking (see play-card): awaiting Supabase here
+      // delayed the new hand appearing on opponents' screens.
       const io = (res.socket as any)?.server?.io;
       emitProjectedState(io, gameId, gameState, outcome.version);
+      // Hand-record tracking after commit only (never on a duplicate retry).
+      if (gameState?.estado === 'apostas' && gameState.current_round === 1) {
+        void (async () => {
+          try {
+            const calculatedHandNumber = gameState.cartas;
+            const existingHandId = await getCurrentHandId(gameId);
+            if (!existingHandId && calculatedHandNumber > 1) {
+              await createHandRecord({
+                gameId,
+                handNumber: calculatedHandNumber,
+                cardsPerPlayer: gameState.cartas || 1,
+                dealerPlayerId: gameState.dealer || 1,
+                middleCard: gameState.carta_meio,
+                manilha: gameState.manilha || '',
+                totalBets: 0,
+              });
+            }
+          } catch (error) {
+            console.error('Failed to create hand tracking record:', error);
+          }
+        })();
+      }
     }
 
     return res.status(200).json({

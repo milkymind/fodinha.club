@@ -19,6 +19,30 @@
 export type PlayerId = number;
 export type MesaEntry = [PlayerId, string];
 
+// Minimum time a resolved trick stays on the table before the next trick
+// starts. Playtest (2026-12-23): at 1.5s, delivery lag meant the losing
+// player sometimes never saw the winning card before the mesa cleared.
+export const ROUND_OVER_DWELL_MS = 3200;
+
+// Snapshot of the most recently resolved trick. Survives the round
+// advance (which clears `mesa`) so a client that receives state late —
+// or reconnects during the reveal — can still render the final cards
+// and result banner. Cleared when the next trick's first card is played
+// or a new hand is dealt.
+export interface LastTrick {
+  mesa: MesaEntry[];
+  winner: PlayerId | null; // null on a tie (pot carries over)
+  leader: PlayerId; // who leads next (winner, or last to play on a tie)
+  is_tie: boolean;
+  tie_resolved_by_tiebreaker: boolean;
+  winning_card?: string;
+  cancelled_cards: MesaEntry[];
+  multiplicador: number; // pot collected by winner, or next trick's pot on a tie
+  round: number;
+  hand: number;
+  resolved_at: number;
+}
+
 export interface GameState {
   players: PlayerId[];
   player_names: { [key: number]: string };
@@ -53,6 +77,7 @@ export interface GameState {
   tie_resolved_by_tiebreaker?: boolean;
   winning_card_played_by?: PlayerId;
   cancelled_cards?: MesaEntry[];
+  last_trick?: LastTrick;
   middle_card_workaround?: { used: boolean; card?: string };
   last_activity?: { [key: number]: number };
   [key: string]: any;
@@ -320,6 +345,7 @@ export function startNextHand(state: GameState, rng: Rng = Math.random): StartHa
   state.tie_resolved_by_tiebreaker = false;
   state.winning_card_played_by = undefined;
   state.cancelled_cards = [];
+  state.last_trick = undefined;
   state.current_hand = (state.current_hand || 0) + 1;
   state.current_round = 1;
 
@@ -523,7 +549,8 @@ export function resolveTrick(
 // Playing a card
 // ---------------------------------------------------------------------------
 
-// Advance 'round_over' -> 'jogando' once the between-tricks delay has
+// Advance 'round_over' -> 'jogando' once the result-reveal dwell
+// (ROUND_OVER_DWELL_MS) has
 // elapsed. Winner of the previous trick leads (on a tie, last_round_winner
 // holds the last player to play, who leads). Returns true if it advanced.
 export function advanceRoundOver(state: GameState, now: number = Date.now()): boolean {
@@ -533,7 +560,7 @@ export function advanceRoundOver(state: GameState, now: number = Date.now()): bo
     !state.cartas ||
     state.current_round >= state.cartas ||
     !state.round_over_timestamp ||
-    now - state.round_over_timestamp < 1500
+    now - state.round_over_timestamp < ROUND_OVER_DWELL_MS
   ) {
     return false;
   }
@@ -626,6 +653,7 @@ export function applyPlay(
     return { ok: false, error: 'Invalid card index' };
   }
   const mesaLengthBefore = state.mesa.length;
+  if (mesaLengthBefore === 0) state.last_trick = undefined;
   const card = hand.splice(cardIndex, 1)[0];
   if (usingOriginal && state.maos[playerId] && state.maos[playerId].length > 0) {
     state.maos[playerId].splice(cardIndex, 1);
@@ -679,6 +707,19 @@ export function applyPlay(
   }
   state.last_round_winner = leader;
   state.last_trick_winner = leader;
+  state.last_trick = {
+    mesa: [...state.mesa],
+    winner: resolution.winner,
+    leader,
+    is_tie: resolution.isTie,
+    tie_resolved_by_tiebreaker: resolution.resolvedByTiebreaker,
+    winning_card: resolution.winningCard,
+    cancelled_cards: [...resolution.cancelled],
+    multiplicador: state.multiplicador || 1,
+    round: state.current_round || 1,
+    hand: state.current_hand || 0,
+    resolved_at: now,
+  };
 
   const isRoundComplete = state.cards_played_this_round === activeCount;
   if (!isRoundComplete) {
@@ -700,6 +741,7 @@ export function applyPlay(
   // Hand complete: score lives, check elimination / game end.
   result.handComplete = true;
   state.estado = 'round_over';
+  state.round_over_timestamp = now;
   state.winning_card_played_by = leader;
   const scored = scoreHand(state);
   result.gameEnded = scored.gameEnded;
