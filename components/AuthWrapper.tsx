@@ -1,4 +1,4 @@
-import { SignedIn, SignedOut, SignInButton } from '@clerk/nextjs'
+import { Show, SignInButton } from '@clerk/nextjs'
 import { ReactNode } from 'react'
 import CustomUserMenu from './CustomUserMenu'
 import { useGuest } from '../contexts/GuestContext'
@@ -6,6 +6,7 @@ import Logo from './Logo'
 import PersistentHeader from './PersistentHeader'
 import ProfileInit from './ProfileInit'
 import styles from '../styles/Home.module.css'
+import { clerkEnabled } from '../lib/clerk-config'
 
 interface AuthWrapperProps {
   children: ReactNode
@@ -16,8 +17,10 @@ interface AuthWrapperProps {
 export default function AuthWrapper({ children, gameId, playerId }: AuthWrapperProps) {
   const { isGuest, setIsGuest } = useGuest()
 
-  // If user is in guest mode, show the app with persistent header
-  if (isGuest) {
+  // Guest mode — or Clerk not configured at all (Phase 3: guest-only
+  // boot) — shows the app with persistent header, no sign-in wall.
+  // <Show> below must never render without ClerkProvider.
+  if (isGuest || !clerkEnabled) {
     return (
       <>
         <PersistentHeader gameId={gameId} playerId={playerId} />
@@ -31,7 +34,7 @@ export default function AuthWrapper({ children, gameId, playerId }: AuthWrapperP
   return (
     <>
       {/* Show this when user is NOT signed in */}
-      <SignedOut>
+      <Show when="signed-out">
         <div style={{
           display: 'flex',
           flexDirection: 'column',
@@ -105,16 +108,16 @@ export default function AuthWrapper({ children, gameId, playerId }: AuthWrapperP
             </button>
           </div>
         </div>
-      </SignedOut>
+      </Show>
 
       {/* Show this when user IS signed in */}
-      <SignedIn>
+      <Show when="signed-in">
         <ProfileInit />
         <PersistentHeader gameId={gameId} playerId={playerId} />
         <div style={{ paddingTop: '50px' }}>
           {children}
         </div>
-      </SignedIn>
+      </Show>
     </>
   )
 } 

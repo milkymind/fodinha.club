@@ -4,6 +4,9 @@ import { lobbyStore } from '../../lib/lobby-store';
 import {
   authenticateSeat, projectGameState, projectLobby, scheduleRoundAdvance,
 } from '../../lib/game-server';
+import {
+  registerPresence, unregisterPresence, onlinePlayerIds,
+} from '../../lib/presence';
 
 // Socket.IO is push-only (Phase 2 transport lane): REST is authoritative
 // for every mutation (create/join/start/start-round/bet/play/leave/
@@ -28,6 +31,14 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
   });
   (res.socket as any).server.io = io;
 
+  const emitPresence = (gameId: string) => {
+    io.to(gameId).emit('presence-update', {
+      gameId,
+      onlinePlayerIds: onlinePlayerIds(gameId),
+      timestamp: Date.now(),
+    });
+  };
+
   io.on('connection', (socket: Socket) => {
     socket.on('join-game', async (payload: any) => {
       try {
@@ -43,7 +54,19 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
           socket.rooms.has(gameId);
 
         if (socket.data.gameId && socket.data.gameId !== gameId) {
+          if (typeof socket.data.playerId === 'number') {
+            unregisterPresence(socket.data.gameId, socket.data.playerId, socket.id);
+            emitPresence(socket.data.gameId);
+          }
           await socket.leave(socket.data.gameId);
+        } else if (
+          socket.data.gameId === gameId &&
+          typeof socket.data.playerId === 'number' &&
+          (!authenticated || seat!.id !== socket.data.playerId)
+        ) {
+          // Same room, seat lost/changed (e.g. token no longer valid):
+          // drop the old seat's presence for this socket.
+          unregisterPresence(gameId, socket.data.playerId, socket.id);
         }
         socket.data.gameId = gameId;
         if (authenticated) {
@@ -56,6 +79,9 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
           delete socket.data.userId;
         }
         await socket.join(gameId);
+        if (authenticated) {
+          registerPresence(gameId, seat!.id, socket.id);
+        }
 
         if (authenticated && userId && !String(userId).startsWith('guest_') && userId !== 'anonymous') {
           import('../../lib/gameTracking').then(({ markPlayerReconnected }) => {
@@ -70,6 +96,7 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
           const viewerId = authenticated ? seat!.id : null;
           socket.emit('lobby-updated', {
             gameId,
+            onlinePlayerIds: onlinePlayerIds(gameId),
             lobby: projectLobby(snapshot.lobby, viewerId),
             version: snapshot.version,
             timestamp: Date.now(),
@@ -77,6 +104,7 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
           if (snapshot.lobby.gameState) {
             socket.emit('game-state-update', {
               gameId,
+              onlinePlayerIds: onlinePlayerIds(gameId),
               gameState: projectGameState(snapshot.lobby.gameState, viewerId),
               version: snapshot.version,
               immediate: true,
@@ -91,6 +119,17 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
         if (authenticated && !alreadyJoined) {
           socket.to(gameId).emit('player-joined', { playerId: seat!.id, playerName });
         }
+        // Presence for everyone in the room, joiner included (a
+        // spectator join only refreshes the spectator's own view).
+        if (authenticated) {
+          emitPresence(gameId);
+        } else {
+          socket.emit('presence-update', {
+            gameId,
+            onlinePlayerIds: onlinePlayerIds(gameId),
+            timestamp: Date.now(),
+          });
+        }
       } catch (error) {
         console.error('Error in join-game:', error);
         socket.emit('action-error', { error: 'Failed to join game' });
@@ -101,6 +140,8 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
       const { gameId, playerId } = payload || {};
       if (socket.data.playerId !== playerId || socket.data.gameId !== gameId) return;
       await socket.leave(gameId);
+      unregisterPresence(gameId, playerId, socket.id);
+      emitPresence(gameId);
       delete socket.data.playerId;
       delete socket.data.gameId;
       delete socket.data.userId;
@@ -116,6 +157,8 @@ const SocketHandler = (req: NextApiRequest, res: NextApiResponse) => {
             console.error('Error marking player as disconnected:', error));
         });
       }
+      unregisterPresence(gameId, playerId, socket.id);
+      emitPresence(gameId);
       socket.to(gameId).emit('player-disconnected', {
         gameId, playerId, userId, reason: 'socket_disconnect', timestamp: Date.now(),
       });

@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { lobbyStore } from '../../../lib/lobby-store';
 import { authenticateSeat, seatTokenFromRequest, projectLobby } from '../../../lib/game-server';
+import { onlinePlayerIds } from '../../../lib/presence';
 
 // Pure read. The old forceCleanup player-removal block is gone: players
 // leave only via leave-game; abandoned lobbies are reaped by the store
@@ -18,7 +19,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // ?light=1: lobby metadata only (no projected gameState) for the
     // 2s phase-transition fallback polls.
     const light = req.query.light === '1';
-    const etag = `"v${snapshot.version}-${seat ? seat.id : 'spec'}${light ? '-light' : ''}"`;
+    const online = onlinePlayerIds(id as string);
+    // Presence rides the ETag: it changes without a version bump, and
+    // a 304 must not hide a player going offline from fallback polls.
+    const etag = `"v${snapshot.version}-${seat ? seat.id : 'spec'}${light ? '-light' : ''}-p${online.join('.')}"`;
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'private, no-cache');
     // Next may weaken our ETag to W/"..." on the wire; normalize before comparing.
@@ -33,6 +37,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const body = JSON.stringify({
       status: 'success',
       version: snapshot.version,
+      onlinePlayerIds: online,
       lobby,
     });
     res.writeHead(200, {

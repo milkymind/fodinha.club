@@ -12,27 +12,30 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
-    "test": "node --test lib/game/engine.test.ts lib/lobby-store.test.ts"
+    "test": "node --test lib/game/engine.test.ts lib/lobby-store.test.ts lib/presence.test.ts"
   },
   "dependencies": {
-    "@clerk/nextjs": "^6.22.0",
+    "@clerk/nextjs": "^7.15.3",
     "dotenv": "^16.5.0",
     "drizzle-orm": "^0.44.2",
-    "next": "^14.1.0",
+    "next": "^16.5.3",
     "postgres": "^3.4.7",
     "raw-body": "^3.0.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "zod": "^3.25.67"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "@types/node": "^24.19.5",
     "@types/raw-body": "^2.1.4",
-    "@types/react": "^18.2.0",
-    "@types/react-dom": "^18.2.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "drizzle-kit": "^0.31.1",
     "typescript": "^5.0.0"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

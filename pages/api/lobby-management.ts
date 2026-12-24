@@ -1,11 +1,11 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getAuth } from '@clerk/nextjs/server';
+import { safeClerkUserId } from '../../lib/clerk-server';
 import { lobbyStore } from '../../lib/lobby-store';
 import { getActiveGamesForUser, canUserReconnect } from '../../lib/gameTracking';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
-    const { userId: clerkUserId } = getAuth(req);
+    const clerkUserId = safeClerkUserId(req);
     
     switch (req.method) {
       case 'GET':

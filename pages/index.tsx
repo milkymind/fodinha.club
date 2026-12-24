@@ -11,6 +11,7 @@ import UsernameSetup from '../components/UsernameSetup';
 import Logo from '../components/Logo';
 import HeaderLogo from '../components/HeaderLogo';
 import { useUser } from '@clerk/nextjs';
+import { clerkEnabled } from '../lib/clerk-config';
 import { saveSeat, loadSeat, clearSeat, seatHeaders, seatTokenFor, pendingIdempotencyKey, clearPendingIdempotencyKey } from '../lib/seat-client';
 
 interface LobbyInfo {
@@ -20,11 +21,11 @@ interface LobbyInfo {
   startFrom?: 'one' | 'max';
   gameStarted?: boolean;
   gameState?: any;
+  onlinePlayerIds?: number[];
 }
 
-export default function Home() {
+function HomeInner({ user, isLoaded }: { user: any; isLoaded: boolean }) {
   const { t } = useLanguage();
-  const { user, isLoaded } = useUser();
   const { isGuest, guestName } = useGuest();
   const socket = useContext(SocketContext);
   const [gameId, setGameId] = useState<string>('');
@@ -331,6 +332,12 @@ export default function Home() {
           refreshLobby();
         }
       };
+      const handlePresenceUpdate = (data: any) => {
+        if (data?.gameId && data.gameId !== gameId) return;
+        if (Array.isArray(data?.onlinePlayerIds)) {
+          setLobbyInfo((prev) => prev ? { ...prev, onlinePlayerIds: data.onlinePlayerIds } : prev);
+        }
+      };
       const handlePresence = (data: any) => {
         // player-joined/left/disconnected: presence only; the authoritative
         // player list arrives via lobby-updated, this fetch is a fallback.
@@ -354,6 +361,7 @@ export default function Home() {
       };
 
       socket.on('lobby-updated', handleLobbyUpdate);
+      socket.on('presence-update', handlePresenceUpdate);
       socket.on('player-joined', handlePresence);
       socket.on('player-disconnected', handlePresence);
       socket.on('player-left', handlePresence);
@@ -363,6 +371,7 @@ export default function Home() {
       return () => {
         socket.off('connect', joinRoom);
         socket.off('lobby-updated', handleLobbyUpdate);
+        socket.off('presence-update', handlePresenceUpdate);
         socket.off('player-joined', handlePresence);
         socket.off('player-disconnected', handlePresence);
         socket.off('player-left', handlePresence);
@@ -494,11 +503,17 @@ export default function Home() {
         <div className={styles.section}>
           <h3>{t('players_count', { current: lobbyInfo.players.length, max: lobbyInfo.maxPlayers })}</h3>
           <ul style={{ listStyle: 'none', padding: 0 }}>
-            {lobbyInfo.players.map((p) => (
-              <li key={p.id} style={{ fontWeight: p.id === playerId ? 'bold' : 'normal' }}>
-                {p.name}
-              </li>
-            ))}
+            {lobbyInfo.players.map((p) => {
+              const offline = !!lobbyInfo.onlinePlayerIds && !lobbyInfo.onlinePlayerIds.includes(p.id);
+              return (
+                <li key={p.id} style={{
+                  fontWeight: p.id === playerId ? 'bold' : 'normal',
+                  opacity: offline ? 0.45 : 1,
+                }}>
+                  {p.name}{offline ? ` ⚠️ ${t('offline')}` : ''}
+                </li>
+              );
+            })}
           </ul>
           <p className={styles.lobbyInfo}>{t('lives')}: <b>{lobbyInfo.lives}</b></p>
           <p className={styles.lobbyInfo}>{t('start_game_from')}: <b>{lobbyInfo.startFrom === 'max' ? t('max_cards') : t('one_card')}</b></p>
@@ -728,3 +743,13 @@ export default function Home() {
     </AuthWrapper>
   );
 } 
+function HomeWithClerk() {
+  const { user, isLoaded } = useUser();
+  return <HomeInner user={user} isLoaded={isLoaded} />;
+}
+
+export default function Home() {
+  // Clerk optional (Phase 3): no keys -> guest-only, no Clerk hooks.
+  if (!clerkEnabled) return <HomeInner user={null} isLoaded={true} />;
+  return <HomeWithClerk />;
+}

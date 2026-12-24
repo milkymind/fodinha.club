@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useUser } from '@clerk/nextjs';
+import { clerkEnabled } from '../lib/clerk-config';
 
 interface UsernameSetupProps {
   onUsernameSet: (username: string) => void;
   onSkip?: () => void;
 }
 
-export default function UsernameSetup({ onUsernameSet, onSkip }: UsernameSetupProps) {
+function UsernameSetupInner({ onUsernameSet, onSkip }: UsernameSetupProps) {
   const { user } = useUser();
   const [username, setUsername] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -162,3 +163,8 @@ export default function UsernameSetup({ onUsernameSet, onSkip }: UsernameSetupPr
     </div>
   );
 } 
+export default function UsernameSetup(props: UsernameSetupProps) {
+  // Clerk optional: username setup is a signed-in profile feature.
+  if (!clerkEnabled) return null;
+  return <UsernameSetupInner {...props} />;
+}

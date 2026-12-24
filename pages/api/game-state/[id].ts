@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { lobbyStore } from '../../../lib/lobby-store';
 import { authenticateSeat, seatTokenFromRequest, projectGameState } from '../../../lib/game-server';
+import { onlinePlayerIds } from '../../../lib/presence';
 
 // Pure read: no activity mutation, no round advance (the server timer in
 // lib/game-server owns that), no player cleanup. The only write is a
@@ -19,7 +20,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const seat = authenticateSeat(snapshot.lobby, seatTokenFromRequest(req));
     if (seat) lobbyStore.touch(id as string);
 
-    const etag = `"v${snapshot.version}-${seat ? seat.id : 'spec'}"`;
+    const online = onlinePlayerIds(id as string);
+    const etag = `"v${snapshot.version}-${seat ? seat.id : 'spec'}-p${online.join('.')}"`;
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'private, no-cache');
     // Next may weaken our ETag to W/"..." on the wire; normalize before comparing.
@@ -32,6 +34,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const body = JSON.stringify({
       status: 'success',
       version: snapshot.version,
+      onlinePlayerIds: online,
       game_state: projectGameState(snapshot.lobby.gameState, seat?.id ?? null),
     });
     res.writeHead(200, {

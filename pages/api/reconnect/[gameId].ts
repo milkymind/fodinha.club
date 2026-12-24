@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbEnabled } from '../../../lib/db';
-import { getAuth } from '@clerk/nextjs/server';
+import { safeClerkUserId, clerkServerEnabled } from '../../../lib/clerk-server';
 import { lobbyStore } from '../../../lib/lobby-store';
 import { canUserReconnect, markPlayerReconnected } from '../../../lib/gameTracking';
 import { authenticateSeat, seatTokenFromRequest, projectGameState, projectLobby } from '../../../lib/game-server';
@@ -46,7 +46,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (!dbEnabled) {
       return res.status(503).json({ status: 'error', error: 'Reconnection tracking not configured' });
     }
-    const { userId: clerkUserId } = getAuth(req);
+    if (!clerkServerEnabled) {
+      return res.status(503).json({ status: 'error', error: 'Authentication is not configured on this server' });
+    }
+    const clerkUserId = safeClerkUserId(req);
     if (!clerkUserId) {
       return res.status(401).json({ status: 'error', error: 'Authentication required for reconnection' });
     }

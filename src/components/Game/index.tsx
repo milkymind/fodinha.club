@@ -17,63 +17,9 @@ import { BettingPanel } from './BettingPanel';
 import { GameBoard } from './GameBoard';
 import { PlayerList } from './PlayerList';
 import { seatHeaders, seatTokenFor, pendingIdempotencyKey, clearPendingIdempotencyKey } from '../../../lib/seat-client';
-
-interface GameProps {
-  gameId: string;
-  playerId: number;
-  onLeaveGame: () => void;
-  onReturnToLobby?: () => void;
-}
-
-interface GameState {
-  players: number[];
-  player_names: { [key: number]: string };
-  vidas: { [key: number]: number };
-  estado: string;
-  carta_meio?: string;
-  manilha?: string;
-  maos?: { [key: number]: string[] };
-  hand_counts?: { [key: number]: number };
-  palpites?: { [key: number]: number };
-  initial_lives: number;
-  current_round?: number;
-  current_hand?: number;
-  current_player_idx?: number;
-  ordem_jogada?: number[];
-  multiplicador?: number;
-  soma_palpites?: number;
-  mesa?: [number, string][];
-  vitorias?: { [key: number]: number };
-  dealer?: number;
-  first_player?: number;
-  cartas?: number;
-  eliminados?: number[];
-  last_round_winner?: number;
-  last_trick_winner?: number;
-  round_over_timestamp?: number;
-  tie_in_previous_round?: boolean;
-  inactive_players?: number[];
-  tie_resolved_by_tiebreaker?: boolean;
-  winning_card_played_by?: number;
-  cancelled_cards?: [number, string][];
-  // Snapshot of the last resolved trick (server-preserved across the
-  // round advance) so the result reveal survives delivery lag.
-  last_trick?: {
-    mesa: [number, string][];
-    winner: number | null;
-    leader: number;
-    is_tie: boolean;
-    tie_resolved_by_tiebreaker: boolean;
-    winning_card?: string;
-    cancelled_cards: [number, string][];
-    multiplicador: number;
-    round: number;
-    hand: number;
-    resolved_at: number;
-  };
-  middle_card_workaround?: { used: boolean; card?: string };
-  host_id?: number;
-}
+import type { GameProps, GameState } from './types';
+import { usePresence, useErrorMessage, useReveal, useGameStatus } from './hooks';
+import { LoadingGame, GameHeader, ErrorBanner, NotificationArea, GameOverPanel } from './GamePanels';
 
 export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }: GameProps) {
   const socket = useContext(SocketContext);
@@ -83,19 +29,17 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
   // console.log('Translation test:', t('your_turn_bet'));
   
   const [gameState, setGameState] = useState<GameState | null>(null);
-  const [gameStatusKey, setGameStatusKey] = useState<string>('');
-  const [gameStatusParams, setGameStatusParams] = useState<Record<string, string | number>>({});
-  const [waitingMsgKey, setWaitingMsgKey] = useState<string>('');
-  const [waitingMsgParams, setWaitingMsgParams] = useState<Record<string, string | number>>({});
+  const {
+    gameStatusKey, gameStatusParams, waitingMsgKey, waitingMsgParams,
+    notificationType, updateGameStatus, handleTieNotification,
+  } = useGameStatus(playerId, t);
   const [lastPlayedCard, setLastPlayedCard] = useState<{playerId: number, card: string} | null>(null);
   const [prevRoundWinner, setPrevRoundWinner] = useState<number | null>(null);
   const [roundEndMessage, setRoundEndMessage] = useState<string | null>(null);
   const [prevRound, setPrevRound] = useState<number | null>(null);
   const [prevHand, setPrevHand] = useState<number | null>(null);
-  const [notificationType, setNotificationType] = useState<'turn' | 'waiting' | 'gameState' | 'nextHand' | ''>('');
   const [lastSocketActivity, setLastSocketActivity] = useState<number>(Date.now());
   const [roundTransitionActive, setRoundTransitionActive] = useState<boolean>(false);
-  const [tieNotificationTimeout, setTieNotificationTimeout] = useState<NodeJS.Timeout | null>(null);
   const [lastPollingTime, setLastPollingTime] = useState<number>(Date.now());
   const [isProcessingGameState, setIsProcessingGameState] = useState<boolean>(false);
   const [isSubmittingBet, setIsSubmittingBet] = useState<boolean>(false);
@@ -108,16 +52,10 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
   const [reconnectAttempts, setReconnectAttempts] = useState<number>(0);
   const actionDebounceTimers = useRef<Record<string, NodeJS.Timeout>>({});
   const [stateVersion, setStateVersion] = useState<number>(0);
-  // Version guard: ignore socket/REST payloads older than the last applied
-  // store version for this game (equal = idempotent refresh, allowed).
+  const { onlinePlayerIds, applyPresence } = usePresence();
   const lastVersionRef = useRef<{ gameId: string; version: number }>({ gameId: '', version: 0 });
   const gameStateRef = useRef<GameState | null>(null);
   const etagRef = useRef<string | null>(null);
-  // Result reveal: when a last_trick snapshot first appears, keep its
-  // cards + banner on screen for a minimum display time even if the
-  // server has already advanced to the next trick (mesa cleared).
-  const [revealVisible, setRevealVisible] = useState<boolean>(false);
-  const revealKeyRef = useRef<string>('');
   const syncInProgressRef = useRef<boolean>(false);
   const applyGameState = (state: any, version?: number): boolean => {
     if (!state) return false;
@@ -137,21 +75,11 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
     lastVersionRef.current = { gameId, version: 0 };
     gameStateRef.current = null;
     etagRef.current = null;
-    revealKeyRef.current = '';
-    setRevealVisible(false);
+    resetReveal();
   }, [gameId]);
 
   const lastTrick = gameState?.last_trick;
-  const lastTrickKey = lastTrick
-    ? `${lastTrick.hand}:${lastTrick.round}:${lastTrick.resolved_at}`
-    : '';
-  useEffect(() => {
-    if (!lastTrickKey || revealKeyRef.current === lastTrickKey) return;
-    revealKeyRef.current = lastTrickKey;
-    setRevealVisible(true);
-    const timer = setTimeout(() => setRevealVisible(false), 3200);
-    return () => clearTimeout(timer);
-  }, [lastTrickKey]);
+  const { revealVisible, resetReveal } = useReveal(lastTrick);
   
   // Card sorting state
   const [isCardsSorted, setIsCardsSorted] = useState<boolean>(false);
@@ -162,36 +90,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
   // Use a ref to track if we're already attempting to reconnect
   const isReconnecting = useRef<boolean>(false);
 
-  // ADD ERROR STATE MANAGEMENT
-  const [errorMessage, setErrorMessage] = useState<string>('');
-  const [errorTimeout, setErrorTimeout] = useState<NodeJS.Timeout | null>(null);
-  
-  // Function to display errors in UI instead of browser alerts
-  const showError = (message: string, duration: number = 5000) => {
-    setErrorMessage(message);
-    
-    // Clear any existing timeout
-    if (errorTimeout) {
-      clearTimeout(errorTimeout);
-    }
-    
-    // Set new timeout to clear error
-    const timeout = setTimeout(() => {
-      setErrorMessage('');
-      setErrorTimeout(null);
-    }, duration);
-    
-    setErrorTimeout(timeout);
-  };
-
-  // Clear error function
-  const clearError = () => {
-    setErrorMessage('');
-    if (errorTimeout) {
-      clearTimeout(errorTimeout);
-      setErrorTimeout(null);
-    }
-  };
+  const { errorMessage, showError, clearError } = useErrorMessage();
   
   // Debounced action handler to prevent duplicate API calls
   const debounceAction = useCallback((actionKey: string, action: () => Promise<void>, delay: number = 500) => {
@@ -294,6 +193,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
     const onReconnectFailed = () => setSocketReady(false);
 
     const onGameStateUpdate = (data: any) => {
+      applyPresence(data);
       if (!data?.gameState) return;
       setLastSocketActivity(Date.now());
       const prev = gameStateRef.current;
@@ -329,7 +229,12 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       updateGameStatus(newGameState);
     };
 
+    const onPresenceUpdate = (data: any) => {
+      if (data?.gameId && data.gameId !== gameId) return;
+      applyPresence(data);
+    };
     const onGameStarted = (data: any) => {
+      applyPresence(data);
       if (data?.gameState && applyGameState(data.gameState, data.version)) {
         setLastSocketActivity(Date.now());
         updateGameStatus(data.gameState);
@@ -358,6 +263,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
     socket.io.on('reconnect_error', onReconnectError);
     socket.io.on('reconnect_failed', onReconnectFailed);
     socket.on('game-state-update', onGameStateUpdate);
+    socket.on('presence-update', onPresenceUpdate);
     socket.on('game-started', onGameStarted);
     socket.on('lobby-returned', onLobbyReturned);
     socket.on('action-error', onActionError);
@@ -370,6 +276,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       socket.io.off('reconnect_error', onReconnectError);
       socket.io.off('reconnect_failed', onReconnectFailed);
       socket.off('game-state-update', onGameStateUpdate);
+      socket.off('presence-update', onPresenceUpdate);
       socket.off('game-started', onGameStarted);
       socket.off('lobby-returned', onLobbyReturned);
       socket.off('action-error', onActionError);
@@ -402,6 +309,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       } else if (response.ok) {
         etagRef.current = response.headers.get('ETag');
         const data = await response.json();
+        applyPresence(data);
         if (data.game_state && applyGameState(data.game_state, data.version)) {
           updateGameStatus(data.game_state);
         }
@@ -458,113 +366,6 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       }
     } catch (error) {
       console.error('Error checking state synchronization:', error);
-    }
-  };
-
-  // Handle tie notification with appropriate delay and cleanup
-  const handleTieNotification = (multiplicador: number, isHost: boolean) => {
-    // Clear any existing timeout
-    if (tieNotificationTimeout) {
-      clearTimeout(tieNotificationTimeout);
-    }
-    
-    // Set immediate notification
-    setNotificationType('gameState');
-    
-    // Set timeout for clearing the notification
-    const timeout = setTimeout(() => {
-      setNotificationType('');
-      setTieNotificationTimeout(null);
-    }, 5000);
-    
-    setTieNotificationTimeout(timeout);
-  };
-
-  // Update game status and waiting messages
-  const updateGameStatus = (state: GameState) => {
-    if (!state) return;
-
-    // Clear previous messages
-    setGameStatusKey('');
-    setGameStatusParams({});
-    setWaitingMsgKey('');
-    setWaitingMsgParams({});
-    setNotificationType('');
-
-    const isMyTurn = state.ordem_jogada?.[state.current_player_idx || 0] === playerId;
-    const currentPlayerName = state.player_names[state.ordem_jogada?.[state.current_player_idx || 0] || 0] || '';
-
-    // Determine message based on game state
-    switch (state.estado) {
-      case 'aguardando':
-        if (playerId === 1) {
-          setGameStatusKey('waiting_to_start');
-          setNotificationType('nextHand'); // host controls it: not a red wait
-        } else {
-          setWaitingMsgKey('waiting_for_host');
-          setNotificationType('waiting');
-        }
-        break;
-
-      case 'apostas':
-        if (isMyTurn) {
-          setGameStatusKey('your_turn_bet');
-          setNotificationType('turn');
-        } else {
-          setWaitingMsgKey('waiting_for_bet');
-          setWaitingMsgParams({ player: currentPlayerName });
-          setNotificationType('waiting');
-        }
-        break;
-
-      case 'jogando':
-        if (isMyTurn) {
-          setGameStatusKey('your_turn_play');
-          setNotificationType('turn');
-        } else {
-          setWaitingMsgKey('waiting_for_play');
-          setWaitingMsgParams({ player: currentPlayerName });
-          setNotificationType('waiting');
-        }
-        break;
-
-      case 'round_over':
-        // Check if this was a tie round first
-        // A final trick can never tie (suit tiebreaker resolves it), so
-        // trust the snapshot flag only — never infer from cancelled cards.
-        const isTieRound = state.last_trick?.is_tie ?? state.tie_in_previous_round;
-        if (isTieRound) {
-          // multiplicador is the next trick's pot (+1 per tied trick).
-          const multiplier = state.multiplicador && state.multiplicador > 1 ? state.multiplicador : 2;
-          setGameStatusKey('round_tied_next_worth_more');
-          setGameStatusParams({ multiplier });
-        } else if (state.last_round_winner && state.player_names) {
-          // Show who won the round and that next round is starting
-          const winnerName = state.player_names[state.last_round_winner] || t('player_default', { id: state.last_round_winner });
-          setGameStatusKey('round_winner_next_round');
-          setGameStatusParams({ name: winnerName });
-        } else {
-          setGameStatusKey('round_completed_next_round');
-        }
-        setNotificationType('nextHand');
-        
-        // Next trick arrives via the server round-advance timer push.
-        break;
-
-      case 'hand_over':
-        setGameStatusKey('hand_completed');
-        setNotificationType('nextHand');
-        break;
-
-      case 'terminado':
-        setGameStatusKey('game_finished');
-        setNotificationType('gameState');
-        break;
-
-      default:
-        console.warn('Unknown game state:', state.estado, 'Full state:', state);
-        setGameStatusKey('unknown_state');
-        setNotificationType('gameState');
     }
   };
 
@@ -767,59 +568,9 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
     return playerId === 1;
   };
 
-  const getNotificationClass = () => {
-    switch (notificationType) {
-      case 'turn': return styles.turnNotification;
-      case 'waiting': return styles.waitingNotification;
-      case 'gameState': return styles.gameStateNotification;
-      case 'nextHand': return styles.nextHandNotification;
-      default: return '';
-    }
-  };
-
   // Loading state
   if (!gameState) {
-    return (
-      <div className={styles.gameContainer}>
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          minHeight: '50vh',
-          color: 'white'
-        }}>
-          <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>🎮</div>
-          <h2>Loading game...</h2>
-          <p style={{ color: '#ccc' }}>Connecting to game {gameId}</p>
-          
-          {/* Connection status indicator */}
-          <div style={{ 
-            marginTop: '1rem',
-            padding: '0.5rem 1rem',
-            borderRadius: '20px',
-            backgroundColor: socketReady ? '#065f46' : '#7f1d1d',
-            color: 'white',
-            fontSize: '0.9rem'
-          }}>
-            {socketReady ? '🟢 Connected' : '🔴 Connecting...'}
-          </div>
-          
-          {/* Additional status for long loading times */}
-          {socketReady && (
-            <p style={{ 
-              marginTop: '1rem', 
-              color: '#999', 
-              fontSize: '0.9rem',
-              textAlign: 'center',
-              maxWidth: '300px'
-            }}>
-              Game is starting... This may take a few seconds while the game state is being initialized.
-            </p>
-          )}
-        </div>
-      </div>
-    );
+    return <LoadingGame gameId={gameId} socketReady={socketReady} />;
   }
 
   // Result reveal: if the server already advanced (mesa cleared) but we
@@ -859,42 +610,9 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
 
   return (
     <div className={styles.gameContainer}>
-      <div className={styles.header}>
-        <h2>{t('game_room', { id: gameId })}</h2>
-        <div className={styles.gameInfo}>
-          {gameState?.current_hand !== undefined && gameState.current_hand >= 0 && (
-            <p className={styles.handInfo}>{t('hand', { number: gameState.current_hand + 1 })}</p>
-          )}
-          {gameState?.current_round !== undefined && gameState.current_round > 0 && gameState?.cartas !== undefined && gameState.cartas > 0 && (
-            <p className={styles.roundInfo}>{t('round', { current: gameState.current_round, total: gameState.cartas })}</p>
-          )}
-          {gameState?.multiplicador && gameState.multiplicador > 1 && (
-            <p className={styles.multiplier}>
-              {t('multiplier', { value: gameState.multiplicador })}
-            </p>
-          )}
-        </div>
-        
+      <GameHeader gameId={gameId} gameState={gameState} onLeaveGame={onLeaveGame} />
 
-        
-        <div className={styles.leaveButtonContainer}>
-          <button onClick={onLeaveGame} className={styles.leaveButton}>
-            {t('leave_game')}
-          </button>
-        </div>
-      </div>
-
-      {/* Error Message Display */}
-      {errorMessage && (
-        <div className={styles.errorContainer}>
-          <div className={styles.errorMessage}>
-            <span>{errorMessage}</span>
-            <button onClick={clearError} className={styles.errorCloseButton}>
-              ×
-            </button>
-          </div>
-        </div>
-      )}
+      <ErrorBanner errorMessage={errorMessage} clearError={clearError} />
 
       {/* PlayerList Component */}
       <PlayerList 
@@ -908,7 +626,9 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
         lastRoundWinner={gameState?.last_round_winner}
         lastTrickWinner={gameState?.last_trick_winner}
         dealer={gameState?.dealer}
-        inactivePlayers={gameState?.inactive_players}
+        inactivePlayers={onlinePlayerIds
+          ? (gameState?.players || []).filter((id) => !onlinePlayerIds.includes(id))
+          : gameState?.inactive_players}
         palpites={gameState?.palpites}
         vitorias={gameState?.vitorias}
       />
@@ -932,36 +652,15 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
         tieResolvedByTiebreaker={gameState?.tie_resolved_by_tiebreaker}
       />
 
-      {/* Consolidated notification area - prevent overlapping notifications */}
-      {/* Always rendered (reserved height) so banners appearing/clearing
-          don't shift the hand up/down and jump the scroll position. */}
-      {(
-        <div className={styles.notificationArea}>
-          {revealMessage ? (
-            <div className={`${styles.gameStatus} ${styles.nextHandNotification}`}>
-              <p>{revealMessage}</p>
-            </div>
-          ) : gameStatusKey && (
-            <div className={`${styles.gameStatus} ${getNotificationClass()}`}>
-              <p>{t(gameStatusKey, gameStatusParams)}</p>
-            </div>
-          )}
-          
-          {roundEndMessage && (
-            <div className={`${styles.roundEndMessage} ${styles.gameStateNotification}`}>
-              <p>{roundEndMessage}</p>
-            </div>
-          )}
-        </div>
-      )}
-
-      <div
-        className={styles.waitingMsg}
-        style={waitingMsgKey ? undefined : { visibility: 'hidden' }}
-        aria-hidden={!waitingMsgKey}
-      >
-        <p>{waitingMsgKey ? t(waitingMsgKey, waitingMsgParams) : '\u00a0'}</p>
-      </div>
+      <NotificationArea
+        revealMessage={revealMessage}
+        gameStatusKey={gameStatusKey}
+        gameStatusParams={gameStatusParams}
+        notificationType={notificationType}
+        roundEndMessage={roundEndMessage}
+        waitingMsgKey={waitingMsgKey}
+        waitingMsgParams={waitingMsgParams}
+      />
 
       {gameState?.estado === 'aguardando' && isHost() && (
         <div className={styles.actionContainer}>
@@ -1002,40 +701,12 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
         onPlayCard={playCard}
       />
 
-      {gameState?.estado === 'terminado' && (
-        <div className={styles.gameOver}>
-          <h2>{t('game_over')}</h2>
-          <div className={styles.finalResults}>
-            <h3>{t('final_results')}</h3>
-            {gameState.players.map(id => (
-              <div 
-                key={id}
-                className={`${styles.resultRow} ${gameState.eliminados?.includes(id) ? styles.eliminated : styles.winner}`}
-              >
-                <span className={styles.resultName}>
-                  {gameState.player_names[id]}: 
-                </span>
-                <span className={styles.resultLives}>
-                  {gameState.vidas[id] <= 0 ? t('eliminated') : `${gameState.vidas[id]} ${t('lives')}`}
-                </span>
-                {!gameState.eliminados?.includes(id) && (
-                  <span className={styles.winnerBadge}> 🏆 {t('winner')}</span>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className={styles.gameOverButtons}>
-            {isHost() && onReturnToLobby && (
-              <button className={styles.actionButton} onClick={onReturnToLobby}>
-                {t('new_game')}
-              </button>
-            )}
-            <button className={styles.leaveButton} onClick={onLeaveGame}>
-              {t('leave_game')}
-            </button>
-          </div>
-        </div>
-      )}
+      <GameOverPanel
+        gameState={gameState}
+        isHost={isHost()}
+        onReturnToLobby={onReturnToLobby}
+        onLeaveGame={onLeaveGame}
+      />
     </div>
   );
 } 

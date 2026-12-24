@@ -9,7 +9,11 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      # Required: Clerk auth (app hard-blocks without the publishable key)
+      # Next 16 / Clerk 7 require Node >= 20.9; pin the major we test on.
+      - key: NODE_VERSION
+        value: "24"
+      # Clerk auth: optional for guest play (guest-only boot without keys);
+      # required for signed-in profiles/leaderboard saving.
       - key: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
         sync: false
       - key: CLERK_SECRET_KEY

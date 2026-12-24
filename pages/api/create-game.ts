@@ -3,7 +3,7 @@ import { lobbyStore } from '../../lib/lobby-store';
 import { generateSeatToken, hashSeatToken, projectLobby } from '../../lib/game-server';
 import { createGameSchema, validateRequest, CreateGameRequest } from '../../lib/validation';
 import { createGameRecord, addPlayerToGame } from '../../lib/gameTracking';
-import { getAuth } from '@clerk/nextjs/server';
+import { safeClerkUserId } from '../../lib/clerk-server';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -47,7 +47,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       try {
         // Clerk identity is only needed for tracking; resolving it here
         // keeps any first-call JWKS latency off the create response.
-        const { userId: clerkUserId } = getAuth(req);
+        const clerkUserId = safeClerkUserId(req);
         const hostUserId = clerkUserId || `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`;
         await createGameRecord({ gameId, hostUserId, maxPlayers: 10, initialLives: lives, startFrom: startFromSetting });
         await addPlayerToGame(gameId, hostUserId, 1, player_name);

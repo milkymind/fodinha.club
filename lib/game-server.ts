@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import type { NextApiRequest } from 'next';
 import { lobbyStore, StoreError } from './lobby-store';
 import { advanceRoundOver, ROUND_OVER_DWELL_MS } from './game/engine';
+import { onlinePlayerIds } from './presence';
 
 export interface LobbyPlayer {
   id: number;
@@ -114,6 +115,9 @@ export function projectLobby(lobby: LobbyLike, viewerId: number | null): any {
     lives: lobby.lives,
     startFrom: lobby.startFrom,
     gameStarted: lobby.gameStarted || false,
+    // Presence (Phase 3): seats with a live authenticated socket.
+    // Transport state only; never part of the store/version.
+    onlinePlayerIds: onlinePlayerIds(lobby.gameId),
     gameState: lobby.gameState ? projectGameState(lobby.gameState, viewerId) : null,
   };
 }
@@ -141,6 +145,7 @@ export function emitProjectedState(
       typeof socket.data?.playerId === 'number' ? socket.data.playerId : null;
     socket.emit(eventName, {
       gameId,
+      onlinePlayerIds: onlinePlayerIds(gameId),
       gameState: projectGameState(gameState, viewerId),
       version,
       timestamp: Date.now(),
@@ -169,6 +174,7 @@ export function emitProjectedLobby(
       typeof socket.data?.playerId === 'number' ? socket.data.playerId : null;
     socket.emit(eventName, {
       gameId,
+      onlinePlayerIds: onlinePlayerIds(gameId),
       lobby: projectLobby(lobby, viewerId),
       version,
       timestamp: Date.now(),

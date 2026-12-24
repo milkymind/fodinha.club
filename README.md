@@ -52,6 +52,20 @@ Predict the number of **tricks** (round wins) you'll win each round. Get it wron
 
 ---
 
+## 👀 Spectators & Presence
+
+Anyone holding a lobby code can spectate: they receive the public game
+state (table cards, bets, lives, scores) but **never any player's hand**
+— hands are projected per seat on the server, and spectators have no
+seat. This is the current intended stance; closing spectator access
+entirely is a product decision that hasn't been made.
+
+Players with a live connection are tracked per seat (socket presence);
+a disconnected player's card is dimmed with an "Offline /
+Desconectado" label in the lobby and in game until they reconnect.
+
+---
+
 ## 🚀 Deployment Options
 
 ### ✅ Option 1: Deploy to Render (Recommended)

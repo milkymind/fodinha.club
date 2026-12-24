@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { lobbyStore, StoreError } from '../../../lib/lobby-store';
 import { addPlayerToGame } from '../../../lib/gameTracking';
-import { getAuth } from '@clerk/nextjs/server';
+import { safeClerkUserId } from '../../../lib/clerk-server';
 import { joinGameSchema, validateRequest } from '../../../lib/validation';
 import { generateSeatToken, hashSeatToken, projectLobby, emitProjectedLobby } from '../../../lib/game-server';
 
@@ -41,7 +41,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // on Supabase latency.
     void (async () => {
       try {
-        const { userId: clerkUserId } = getAuth(req);
+        const clerkUserId = safeClerkUserId(req);
         const joiningUserId = clerkUserId || `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`;
         await addPlayerToGame(gameId, joiningUserId, playerId, player_name);
       } catch (error) {

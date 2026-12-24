@@ -11,7 +11,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   try {
     if (!dbEnabled) {
-      return res.status(503).json({ status: 'error', error: 'Leaderboard database not configured' });
+      // DB-optional (Phase 3): clean unavailable state, not an error.
+      return res.status(200).json({ status: 'unavailable', error: 'Leaderboard database not configured', leaderboard: null });
     }
     const { 
       metric = 'winPercentage', 
