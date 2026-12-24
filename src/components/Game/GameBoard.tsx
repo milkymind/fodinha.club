@@ -47,6 +47,8 @@ export const GameBoard = memo<GameBoardProps>(({
 
   // Function to determine if a card is cancelled
   const isCancelledCard = (playerIdOfCard: number, card: string): boolean => {
+    // Final trick resolved by suit tiebreaker is not a tie: nothing greys.
+    if (tieResolvedByTiebreaker) return false;
     // Always trust the backend's cancelled_cards array if available
     if (cancelledCards && cancelledCards.length > 0) {
       return cancelledCards.some(([pid, cancelledCard]) => 

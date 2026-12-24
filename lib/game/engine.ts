@@ -683,7 +683,12 @@ export function applyPlay(
   result.trickResolved = true;
   const isFinalTrick = state.current_round === state.cartas;
   const resolution = resolveTrick(state.mesa, state.manilha, isFinalTrick);
-  state.cancelled_cards = resolution.cancelled;
+  // A final trick resolved by suit tiebreaker is NOT a tie and its cards
+  // did not "cancel" for display purposes: the winning card must render
+  // highlighted and the loser normal, never both greyed with an X.
+  // (resolution.cancelled still records the pair-cancellation internally.)
+  const displayCancelled = resolution.resolvedByTiebreaker ? [] : resolution.cancelled;
+  state.cancelled_cards = displayCancelled;
   result.isTie = resolution.isTie;
   result.resolvedByTiebreaker = resolution.resolvedByTiebreaker;
   result.winningCard = resolution.winningCard;
@@ -714,7 +719,7 @@ export function applyPlay(
     is_tie: resolution.isTie,
     tie_resolved_by_tiebreaker: resolution.resolvedByTiebreaker,
     winning_card: resolution.winningCard,
-    cancelled_cards: [...resolution.cancelled],
+    cancelled_cards: [...displayCancelled],
     multiplicador: state.multiplicador || 1,
     round: state.current_round || 1,
     hand: state.current_hand || 0,

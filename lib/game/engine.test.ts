@@ -371,3 +371,66 @@ test('last_trick snapshot: tie records null winner and next pot', () => {
   assert.equal((state.last_trick as any)?.multiplicador, 2);
   assert.equal((state.last_trick as any)?.cancelled_cards.length, 2);
 });
+
+test('final trick (1-card hand): J\u2666 vs J\u2665 suit tiebreak is not a tie', () => {
+  const state = baseState({
+    players: [1, 2],
+    player_names: { 1: 'A', 2: 'B' },
+    vidas: { 1: 3, 2: 3 },
+    manilha: '7',
+    maos: { 1: ['J\u2666'], 2: ['J\u2665'] },
+    original_maos: { 1: ['J\u2666'], 2: ['J\u2665'] },
+    palpites: { 1: 0, 2: 1 },
+    ordem_jogada: [1, 2],
+    vitorias: { 1: 0, 2: 0 },
+    dealer: 2,
+    first_player: 1,
+    cartas: 1,
+    current_round: 1,
+  });
+  applyPlay(state, 1, 0, 4_000_000);
+  const r = applyPlay(state, 2, 0, 4_000_000);
+  assert.equal(r.ok && r.winner, 2); // \u2665 beats \u2666 in suit order
+  assert.equal(r.ok && r.isTie, false);
+  assert.equal(r.ok && r.resolvedByTiebreaker, true);
+  assert.equal(state.vitorias[2], 1);
+  assert.equal(state.multiplicador, 1); // pot collected, nothing carries
+  assert.equal(state.tie_in_previous_round, false);
+  assert.equal(state.tie_resolved_by_tiebreaker, true);
+  assert.deepEqual(state.cancelled_cards, []); // no grey/X display
+  assert.equal((state.last_trick as any)?.is_tie, false);
+  assert.equal((state.last_trick as any)?.winner, 2);
+  assert.equal((state.last_trick as any)?.multiplicador, 1);
+  assert.deepEqual((state.last_trick as any)?.cancelled_cards, []);
+});
+
+test('final trick: 4 players all cancel -> suit winner, not a tie, no grey cards', () => {
+  const state = baseState({
+    maos: { 1: ['3\u2666'], 2: ['3\u2663'], 3: ['7\u2665'], 4: ['7\u2660'] },
+    players: [1, 2, 3, 4],
+    player_names: { 1: 'A', 2: 'B', 3: 'C', 4: 'D' },
+    vidas: { 1: 3, 2: 3, 3: 3, 4: 3 },
+    palpites: { 1: 0, 2: 1, 3: 0, 4: 0 },
+    ordem_jogada: [1, 2, 3, 4],
+    vitorias: { 1: 0, 2: 0, 3: 0, 4: 0 },
+    cartas: 1,
+    current_round: 1,
+    multiplicador: 2, // carried pot from a previous tied trick
+  });
+  for (const pid of [1, 2, 3, 4]) applyPlay(state, pid, 0, 5_000_000);
+  // Highest strength is 3; among 3\u2666/3\u2663 suit order makes \u2663 (P2) win.
+  assert.equal((state.last_trick as any)?.winner, 2);
+  assert.equal((state.last_trick as any)?.is_tie, false);
+  assert.equal((state.last_trick as any)?.tie_resolved_by_tiebreaker, true);
+  assert.deepEqual((state.last_trick as any)?.cancelled_cards, []);
+  assert.deepEqual(state.cancelled_cards, []);
+  assert.equal(state.vitorias[2], 2); // collected the carried pot
+  assert.equal(state.multiplicador, 1);
+});
+
+test('non-final tie still carries pot +1 with cancelled cards shown', () => {
+  const r = resolveTrick([[1, 'J\u2666'], [2, 'J\u2665']], '7', false);
+  assert.equal(r.isTie, true);
+  assert.equal(r.winner, null);
+  assert.equal(r.cancelled.length, 2);
+});

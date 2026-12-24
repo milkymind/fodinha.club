@@ -263,7 +263,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       socket.emit('join-game', {
         gameId,
         playerId,
-        playerName: localStorage.getItem(`player_name_${playerId}`) || `Player ${playerId}`,
+        playerName: localStorage.getItem(`player_name_${playerId}`) || t('player_default', { id: playerId }),
         seatToken: seatTokenFor(gameId) || undefined,
       });
     };
@@ -317,15 +317,9 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
         if (newGameState.last_round_winner &&
             newGameState.last_round_winner !== prev.last_round_winner) {
           setPrevRoundWinner(newGameState.last_round_winner);
-          const isTieRound = newGameState.tie_in_previous_round ||
-            (newGameState.cancelled_cards && newGameState.cancelled_cards.length > 0 &&
-             newGameState.mesa && newGameState.mesa.length === newGameState.cancelled_cards.length);
-          if (isTieRound) {
-            setRoundEndMessage(t('round_tied_multiplier_increased', {
-              multiplier: newGameState.multiplicador || 1,
-            }));
-            setTimeout(() => setRoundEndMessage(null), 4000);
-          }
+          // No separate tie banner here: the result reveal / status banner
+          // shows it once, driven by last_trick.is_tie. Inferring a tie
+          // from cancelled_cards misfires on final-trick suit tiebreaks.
         }
         if (newGameState.multiplicador && newGameState.multiplicador > 1 &&
             (!prev.multiplicador || prev.multiplicador <= 1)) {
@@ -505,7 +499,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       case 'aguardando':
         if (playerId === 1) {
           setGameStatusKey('waiting_to_start');
-          setNotificationType('waiting');
+          setNotificationType('nextHand'); // host controls it: not a red wait
         } else {
           setWaitingMsgKey('waiting_for_host');
           setNotificationType('waiting');
@@ -536,20 +530,17 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
 
       case 'round_over':
         // Check if this was a tie round first
-        const isTieRound = state.tie_in_previous_round || 
-                          (state.cancelled_cards && state.cancelled_cards.length > 0 &&
-                           state.mesa && state.mesa.length === state.cancelled_cards.length) ||
-                          (state.multiplicador && state.multiplicador > 1);
-        
+        // A final trick can never tie (suit tiebreaker resolves it), so
+        // trust the snapshot flag only — never infer from cancelled cards.
+        const isTieRound = state.last_trick?.is_tie ?? state.tie_in_previous_round;
         if (isTieRound) {
-          // Show tie message with multiplier information
-          // In a tie situation, multiplier should always be >= 2
+          // multiplicador is the next trick's pot (+1 per tied trick).
           const multiplier = state.multiplicador && state.multiplicador > 1 ? state.multiplicador : 2;
           setGameStatusKey('round_tied_next_worth_more');
           setGameStatusParams({ multiplier });
         } else if (state.last_round_winner && state.player_names) {
           // Show who won the round and that next round is starting
-          const winnerName = state.player_names[state.last_round_winner] || `Player ${state.last_round_winner}`;
+          const winnerName = state.player_names[state.last_round_winner] || t('player_default', { id: state.last_round_winner });
           setGameStatusKey('round_winner_next_round');
           setGameStatusParams({ name: winnerName });
         } else {
@@ -747,7 +738,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
           socket.emit('join-game', {
             gameId,
             playerId,
-            playerName: localStorage.getItem(`player_name_${playerId}`) || `Player ${playerId}`,
+            playerName: localStorage.getItem(`player_name_${playerId}`) || t('player_default', { id: playerId }),
           seatToken: seatTokenFor(gameId) || undefined,
           });
         }, 500);
@@ -840,18 +831,31 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
     revealVisible && !!lastTrick && (!gameState.mesa || gameState.mesa.length === 0) &&
     gameState.estado === 'jogando';
   const displayMesa = showingReveal ? lastTrick!.mesa : gameState.mesa;
-  const displayCancelled = showingReveal ? lastTrick!.cancelled_cards : gameState.cancelled_cards;
-  const displayWinningBy = showingReveal
-    ? (lastTrick!.winner ?? undefined)
+  // Tiebreaker-resolved final trick: no card is "cancelled" on screen.
+  const tiebreakerResolved =
+    gameState.tie_resolved_by_tiebreaker || lastTrick?.tie_resolved_by_tiebreaker;
+  const displayCancelled = tiebreakerResolved
+    ? []
+    : showingReveal ? lastTrick!.cancelled_cards : gameState.cancelled_cards;
+  const displayWinningBy = showingReveal || tiebreakerResolved
+    ? (lastTrick?.winner ?? gameState.winning_card_played_by)
     : gameState.winning_card_played_by;
+  const winnerName = lastTrick?.winner != null
+    ? gameState.player_names[lastTrick.winner] || t('player_default', { id: lastTrick.winner })
+    : '';
+  // Between hands / game over, both screens get the same result banner
+  // for the reveal window (previously host saw only "waiting" in red and
+  // the guest a wrong tie banner). A final trick never ties.
+  const showingHandResult =
+    revealVisible && !!lastTrick && !lastTrick.is_tie &&
+    (gameState.estado === 'aguardando' || gameState.estado === 'terminado');
   const revealMessage = showingReveal
     ? lastTrick!.is_tie
       ? t('round_tied_next_worth_more', { multiplier: lastTrick!.multiplicador })
-      : t('round_winner_next_round', {
-          name: gameState.player_names[lastTrick!.winner as number] ||
-            `Player ${lastTrick!.winner}`,
-        })
-    : null;
+      : t('round_winner_next_round', { name: winnerName })
+    : showingHandResult
+      ? t('round_winner', { player: winnerName })
+      : null;
 
   return (
     <div className={styles.gameContainer}>
@@ -929,7 +933,9 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
       />
 
       {/* Consolidated notification area - prevent overlapping notifications */}
-      {(revealMessage || gameStatusKey || roundEndMessage) && (
+      {/* Always rendered (reserved height) so banners appearing/clearing
+          don't shift the hand up/down and jump the scroll position. */}
+      {(
         <div className={styles.notificationArea}>
           {revealMessage ? (
             <div className={`${styles.gameStatus} ${styles.nextHandNotification}`}>
@@ -949,11 +955,13 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
         </div>
       )}
 
-      {waitingMsgKey && (
-        <div className={styles.waitingMsg}>
-          <p>{t(waitingMsgKey, waitingMsgParams)}</p>
-        </div>
-      )}
+      <div
+        className={styles.waitingMsg}
+        style={waitingMsgKey ? undefined : { visibility: 'hidden' }}
+        aria-hidden={!waitingMsgKey}
+      >
+        <p>{waitingMsgKey ? t(waitingMsgKey, waitingMsgParams) : '\u00a0'}</p>
+      </div>
 
       {gameState?.estado === 'aguardando' && isHost() && (
         <div className={styles.actionContainer}>
@@ -961,7 +969,7 @@ export default function Game({ gameId, playerId, onLeaveGame, onReturnToLobby }:
             onClick={startRound} 
             className={styles.actionButton}
           >
-            {t('start_game')}
+            {gameState?.last_trick ? t('start_next_hand') : t('start_game')}
           </button>
         </div>
       )}

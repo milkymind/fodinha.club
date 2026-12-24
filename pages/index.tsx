@@ -303,7 +303,7 @@ export default function Home() {
         socket.emit('join-game', {
           gameId,
           playerId,
-          playerName: playerName || `Player ${playerId}`,
+          playerName: playerName || t('player_default', { id: playerId }),
           seatToken: seatTokenFor(gameId) || undefined,
         });
       };

@@ -69,9 +69,23 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
   };
 
   const handleBetChange = (value: string) => {
+    // Clamp to 0..cartas as they type/step; empty stays empty.
+    if (value !== '') {
+      const n = parseInt(value, 10);
+      if (!Number.isNaN(n)) value = String(Math.min(maxBet, Math.max(0, n)));
+    }
     setBet(value);
     setBetError(''); // Clear error when input changes
   };
+
+  // Last bettor: proactively flag the one forbidden value (total would
+  // equal cartas) before submit, instead of erroring after clicking Bet.
+  const betValue = bet === '' ? NaN : parseInt(bet, 10);
+  const forbiddenBet = isLastPlayerToBet ? maxBet - currentTotal : null;
+  const isForbidden =
+    forbiddenBet !== null && !Number.isNaN(betValue) && betValue === forbiddenBet;
+  const betInvalid =
+    bet === '' || Number.isNaN(betValue) || betValue < 0 || betValue > maxBet || isForbidden;
 
   return (
     <div className={styles.betContainer}>
@@ -86,17 +100,21 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
           className={styles.betInput}
           disabled={isSubmittingBet}
         />
-        <button 
-          onClick={handleMakeBet} 
-          className={`${styles.actionButton} ${isSubmittingBet ? styles.buttonDisabled : ''}`}
-          disabled={isSubmittingBet}
+        <button
+          onClick={handleMakeBet}
+          className={`${styles.actionButton} ${isSubmittingBet || betInvalid ? styles.buttonDisabled : ''}`}
+          disabled={isSubmittingBet || betInvalid}
         >
           {isSubmittingBet ? t('submitting_bet') : t('bet')}
         </button>
       </div>
-      {betError && (
+      {isForbidden ? (
+        <p className={styles.errorMessage}>
+          {t('bet_forbidden_hint', { bet: forbiddenBet as number, total: maxBet })}
+        </p>
+      ) : betError ? (
         <p className={styles.errorMessage}>{betError}</p>
-      )}
+      ) : null}
       <p className={styles.betHint}>
         {t('total_bets_so_far', { current: currentTotal, total: maxBet })}
       </p>
